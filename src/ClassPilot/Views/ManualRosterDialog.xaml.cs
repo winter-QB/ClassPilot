@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 
@@ -35,6 +36,8 @@ public partial class ManualRosterDialog : Window
         PasteOrderCombo.Items.Add("两列：姓名 / 成绩");
         PasteOrderCombo.Items.Add("两列：学号 / 姓名");
         PasteOrderCombo.Items.Add("一列：整行作为姓名");
+        PasteOrderCombo.Items.Add("四列：学号 / 姓名 / 成绩 / 生日");
+        PasteOrderCombo.Items.Add("四列：姓名 / 学号 / 成绩 / 生日");
         PasteOrderCombo.SelectedIndex = 0;
         NameBox.Text = "新花名册";
         NameBox.SelectAll();
@@ -218,7 +221,7 @@ public partial class ManualRosterDialog : Window
                 skipped++;
                 continue;
             }
-            string id = "", name = "", scoreText = "";
+            string id = "", name = "", scoreText = "", birthdayText = "";
             var handled = false;
             switch (order)
             {
@@ -241,10 +244,41 @@ public partial class ManualRosterDialog : Window
                     name = string.Join(" ", parts);
                     handled = true;
                     break;
+                case 7: // 学号 / 姓名 / 成绩 / 生日
+                    if (parts.Length == 4) { id = parts[0]; name = parts[1]; scoreText = parts[2]; birthdayText = parts[3]; handled = true; }
+                    break;
+                case 8: // 姓名 / 学号 / 成绩 / 生日
+                    if (parts.Length == 4) { name = parts[0]; id = parts[1]; scoreText = parts[2]; birthdayText = parts[3]; handled = true; }
+                    break;
             }
-            if (!handled) ParseAuto(parts, explicitSeparator, ref id, ref name, ref scoreText);
+            if (!handled)
+            {
+                // v1.16：自动识别生日列——带分隔符/中文的日期或 8 位 yyyyMMdd；其余列沿用原有“学号/姓名/成绩”解析
+                var remaining = new List<string>(parts.Length);
+                foreach (var part in parts)
+                {
+                    if (birthdayText.Length == 0 && BirthdayParser.LooksLikeDateText(part))
+                    {
+                        birthdayText = part;
+                        continue;
+                    }
+                    remaining.Add(part);
+                }
+                if (remaining.Count == 0)
+                {
+                    skipped++;
+                    continue;
+                }
+                ParseAuto(remaining.ToArray(), explicitSeparator, ref id, ref name, ref scoreText);
+            }
 
-            var student = new Student { Id = id.Trim(), Name = name.Trim(), Score = ParseScore(scoreText) };
+            var student = new Student
+            {
+                Id = id.Trim(),
+                Name = name.Trim(),
+                Score = ParseScore(scoreText),
+                Birthday = BirthdayParser.NormalizeToStored(birthdayText)
+            };
             if (!student.IsValid || !seen.Add(student.Key))
             {
                 skipped++;
@@ -380,11 +414,15 @@ public partial class ManualRosterDialog : Window
         var valid = new List<Student>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var dropped = 0;
+        var badBirthday = 0;
         foreach (var student in _students)
         {
             if (student is null) continue;
             student.Id = (student.Id ?? "").Trim();
             student.Name = (student.Name ?? "").Trim();
+            var rawBirthday = (student.Birthday ?? "").Trim();
+            student.Birthday = BirthdayParser.NormalizeToStored(rawBirthday);
+            if (rawBirthday.Length > 0 && student.Birthday is null) badBirthday++;
             if (!student.IsValid || !seen.Add(student.Key))
             {
                 dropped++;

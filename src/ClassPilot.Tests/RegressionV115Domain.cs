@@ -239,8 +239,10 @@ public static class RegressionV115Domain
     }
 
     [ClassPilotTest]
-    public static void 座位导出_讲台在下时行高按实际物理行_座位样式旋转180度()
+    public static void 座位导出_讲台在下时整表倒转180度_行高按实际物理行且文字正向()
     {
+        // v1.16：用户确认“讲台在纸张下方”= 整表旋转 180°（行、列同时镜像，与 课表倒转样式示例.xlsx 的 Sheet2 一致），
+        // 讲台与学生的相对位置不变、文字始终正向。原测试断言“只翻行不翻列 + textRotation=180”，属于本次修复的缺陷行为。
         var cfg = new SeatChartSettings
         {
             LayoutPattern = "12|3",
@@ -266,21 +268,31 @@ public static class RegressionV115Domain
         Assert.Equal("50.0", rows[2].Attribute("ht")!.Value);
         Assert.Equal("42.0", rows[3].Attribute("ht")!.Value, "讲台在下时讲台在最后一行，行高 42");
 
-        // 位置：讲台在下时“第 1 排（离讲台最近）”在纸张最下面（第 3 行）；第 3 排在最上面（第 1 行）
-        // 第 1 排：甲在 A3、乙在 B3；第 3 排：丙在第 3 列（组 2）前有过道空列 C，座位在 D 列第 1 行
-        Assert.Equal("丙", CellText(rows[0], "D1", ns), "第 3 排学生在第 1 行、D 列");
-        Assert.Equal("甲", CellText(rows[2], "A3", ns), "第 1 排学生（离讲台最近）在第 3 行、A 列");
-        Assert.Equal("乙", CellText(rows[2], "B3", ns));
-        Assert.Equal("讲 台", CellText(rows[3], "A4", ns));
-        Assert.True(string.IsNullOrEmpty(CellText(rows[2], "C3", ns)), "过道列不写学生");
-        Assert.Equal("3.0", doc.Root!.Element(ns + "cols")!.Elements(ns + "col").ElementAt(2).Attribute("width")!.Value, "C 列是过道，宽 3.0");
+        // 正常坐标系（讲台在上）：A=数据列0、B=数据列1、C=过道、D=数据列2；第 1 排在 Excel 第 2 行、第 3 排在 Excel 第 4 行、讲台在第 1 行。
+        // 旋转 180° 后：物理列 A=原 D、B=原 C（过道）、C=原 B、D=原 A；物理第 1 行=第 3 排、第 3 行=第 1 排、第 4 行=讲台（A4:D4）。
+        // 第 3 排丙（正常 D4）→ 镜像 A1；第 1 排甲（正常 A2）→ 镜像 D3、乙（正常 B2）→ 镜像 C3。
+        Assert.Equal("丙", CellText(rows[0], "A1", ns), "第 3 排学生（丙）倒转后应在第 1 行 A 列");
+        Assert.Equal("甲", CellText(rows[2], "D3", ns), "第 1 排学生（甲，离讲台最近）倒转后应在第 3 行 D 列");
+        Assert.Equal("乙", CellText(rows[2], "C3", ns), "第 1 排学生（乙）倒转后应在第 3 行 C 列");
+        Assert.Equal("讲 台", CellText(rows[3], "A4", ns), "讲台在最底行（第 4 行）");
+        Assert.True(string.IsNullOrEmpty(CellText(rows[2], "B3", ns)), "过道列（镜像到 B 列）不写学生");
+        Assert.Equal("3.0", doc.Root!.Element(ns + "cols")!.Elements(ns + "col").ElementAt(1).Attribute("width")!.Value, "B 列是镜像后的过道，宽 3.0");
+        Assert.Equal("A4:D4", doc.Root!.Element(ns + "mergeCells")!.Elements(ns + "mergeCell").Single().Attribute("ref")!.Value, "讲台合并整行 A4:D4");
 
-        // 倒转样式：座位/护法单元格样式 s=3（textRotation=180），讲台样式 s=1
-        Assert.Equal("3", CellStyle(rows[2], "A3", ns));
-        Assert.Equal("3", CellStyle(rows[0], "D1", ns));
-        Assert.Equal("1", CellStyle(rows[3], "A4", ns));
+        // 文字始终正向：座位/护法单元格统一 s=2（无 textRotation），讲台样式 s=1；整份 XML 不出现任何旋转。
+        Assert.Equal("2", CellStyle(rows[2], "D3", ns), "座位单元格应为正向样式 s=2");
+        Assert.Equal("2", CellStyle(rows[0], "A1", ns));
+        Assert.Equal("1", CellStyle(rows[3], "A4", ns), "讲台样式 s=1");
+        var sheetXml = doc.ToString();
+        Assert.False(sheetXml.Contains("textRotation", StringComparison.Ordinal), "工作表 XML 不应有 textRotation");
+        using (var zip = ZipFile.OpenRead(bottom))
+        using (var sr = new StreamReader(zip.GetEntry("xl/styles.xml")!.Open()))
+        {
+            var stylesXml = sr.ReadToEnd();
+            Assert.False(stylesXml.Contains("textRotation", StringComparison.Ordinal), "样式表不应再有 textRotation=\"180\"（姓名不得倒转）");
+        }
 
-        // 对照：讲台在上时第 1 行是讲台（42），其余学生行 50，座位样式 s=2
+        // 对照：讲台在上时第 1 行是讲台（42），其余学生行 50，座位样式 s=2，顺序保持原样。
         cfg.PodiumAtBottom = false;
         var top = ws.File("seat-top.xlsx");
         SeatChartExporter.Export(cfg, top);
@@ -289,9 +301,10 @@ public static class RegressionV115Domain
         Assert.Equal("50.0", topRows[1].Attribute("ht")!.Value);
         Assert.Equal("讲 台", CellText(topRows[0], "A1", ns));
         Assert.Equal("甲", CellText(topRows[1], "A2", ns));
+        Assert.Equal("乙", CellText(topRows[1], "B2", ns));
+        Assert.Equal("丙", CellText(topRows[3], "D4", ns));
         Assert.Equal("2", CellStyle(topRows[1], "A2", ns));
     }
-
     private static XDocument LoadSheetXml(string xlsxPath)
     {
         using var zip = ZipFile.OpenRead(xlsxPath);

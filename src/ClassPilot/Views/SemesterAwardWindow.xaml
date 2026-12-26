@@ -1,0 +1,87 @@
+<Window x:Class="ClassPilot.Views.SemesterAwardWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="学期奖状与徽章 - ClassPilot"
+        Width="1060" Height="720" MinWidth="900" MinHeight="620"
+        WindowStartupLocation="CenterScreen"
+        Background="#F5F7FB"
+        FontFamily="{StaticResource Font.Regular}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal">
+    <!-- v1.16：学期奖状与徽章（轻量、正面鼓励、不排名）。查看每位学生的徽章并导出可打印的自包含 HTML 奖状。 -->
+    <Grid Margin="24,18,24,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 标题 + 花名册选择 -->
+        <DockPanel Grid.Row="0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="花名册" FontSize="12.5" Foreground="#6B7280" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox x:Name="RosterCombo" Width="230" FontSize="13" SelectionChanged="OnRosterChanged" />
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="学期奖状与徽章" FontFamily="{StaticResource Font.Bold}" FontWeight="Bold" FontSize="24" Foreground="#1F2329" />
+                <TextBlock Text="每一份认真都值得被看见。徽章为正面鼓励型，不排名、不比较；每位学生至少获得一枚徽章。"
+                           FontSize="12.5" Foreground="#6B7280" Margin="0,5,0,0" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- 口径说明 -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#D6E4FF" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,14,0,12">
+            <TextBlock FontSize="12" Foreground="#3A4252" TextWrapping="Wrap" LineHeight="20"
+                       Text="口径：值日 = 值日打卡记录中包含该学生的次数（≥1 值日小达人 / ≥3 值日小能手 / ≥6 值日金牌管家）；课堂参与 = 抽签历史被抽中次数（抽签历史仅保留最近 30 天；≥1 勇敢发言星 / ≥3 课堂活跃星 / ≥5 幸运之星）；积分 = 当前累计课堂积分（≥1 积极进取星 / ≥10 积分达人 / ≥20 积分之星）；成长值 = 值日×2 + 抽签 + 正积分，对应 Lv.1 新星～Lv.5 星耀。值日、抽签、积分三项都有收获还会获得“全面发展星”。" />
+        </Border>
+
+        <!-- 主体：左列表 + 右详情 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.15*" />
+                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="White" CornerRadius="12" Padding="8">
+                <DataGrid x:Name="AwardGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                          CanUserDeleteRows="False" CanUserSortColumns="False" HeadersVisibility="Column"
+                          GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EFF2F7"
+                          RowHeight="38" ColumnHeaderHeight="34" BorderThickness="0" Background="White"
+                          SelectionMode="Single" SelectionUnit="FullRow"
+                          FontFamily="{StaticResource Font.Regular}" FontSize="13"
+                          SelectionChanged="OnAwardSelectionChanged">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="姓名" Width="110" Binding="{Binding Name}" />
+                        <DataGridTextColumn Header="徽章" Width="*" Binding="{Binding BadgeLine}" />
+                        <DataGridTextColumn Header="值日" Width="52" Binding="{Binding DutyCount}" />
+                        <DataGridTextColumn Header="抽签" Width="52" Binding="{Binding PickCount}" />
+                        <DataGridTextColumn Header="积分" Width="52" Binding="{Binding Points}" />
+                        <DataGridTextColumn Header="成长等级" Width="96" Binding="{Binding GrowthLevelText}" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Border>
+
+            <Border Grid.Column="2" Background="White" CornerRadius="12" Padding="16">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="DetailHost" />
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- 底部按钮 -->
+        <DockPanel Grid.Row="3" Margin="0,14,0,0">
+            <TextBlock x:Name="StatusText" DockPanel.Dock="Left" FontSize="12" Foreground="#6B7280" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" MaxWidth="480" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="打开导出文件夹" Style="{StaticResource Button.FormGhost}" Padding="14,8" Click="OnOpenFolderClick" />
+                <Button Content="导出全部奖状 HTML" Style="{StaticResource Button.FormGhost}" Padding="14,8" Margin="8,0,0,0"
+                        FontFamily="{StaticResource Font.Medium}" Click="OnExportAllClick" />
+                <Button Content="导出选中学生奖状 HTML" Style="{StaticResource Button.Form}" Padding="16,8" Margin="8,0,0,0"
+                        FontFamily="{StaticResource Font.Medium}" Click="OnExportSelectedClick" />
+                <Button Content="关闭" Style="{StaticResource Button.FormGhost}" Padding="14,8" Margin="8,0,0,0" Click="OnCloseClick" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

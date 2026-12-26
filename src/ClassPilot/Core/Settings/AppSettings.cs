@@ -1,6 +1,7 @@
 using ClassPilot.Core.Models;
 using ClassPilot.Core.Seating;
 using ClassPilot.Core.Grouping;
+using ClassPilot.Core.Community;
 
 namespace ClassPilot.Core.Settings;
 
@@ -47,6 +48,8 @@ public sealed class AppSettings
     /// <summary>每节课开始时清空“本节课”抽签计数（滚动窗口计数仍保留）。</summary>
     public bool ResetPickSessionOnClassStart { get; set; } = true;
     public bool PickShowIdWhenPickingName { get; set; } = true;
+    /// <summary>v1.16：全班不重复轮转池（一轮抽完再开）。默认开启；关闭时走旧的“窗口上限 + 间隔 4 人”算法。</summary>
+    public bool PickRotationPoolEnabled { get; set; } = true;
 
     // ---------------- 课表 / 时钟 ----------------
     /// <summary>铃声误差（秒），[-60, 60]，默认 0。正值表示本程序比铃声慢多少秒（界面上会解释）。</summary>
@@ -136,6 +139,10 @@ public sealed class AppSettings
     public bool ShowDutyOnPet { get; set; } = true;
     /// <summary>值周/值日首次配置向导是否已完成（未完成时首次打开会强制引导设置开学第一周）。</summary>
     public bool DutySetupCompleted { get; set; } = false;
+    /// <summary>v1.16：值日留档照片保存目录（空 = 默认 %APPDATA%\\ClassPilot\\duty-photos，可在「设置 → 值日与轮值」更改）。</summary>
+    public string DutyPhotoDirectory { get; set; } = "";
+    /// <summary>v1.16：值日留档目录总容量上限（MB，默认 2048，Normalize 夹取 100–20480）；达到上限后拒绝新上传，不删除已有照片。</summary>
+    public int DutyPhotoMaxTotalMB { get; set; } = 2048;
 
     // ---------------- v1.5.0：上课专注模式 ----------------
     /// <summary>上课后 30 秒至下课前 30 秒自动隐藏宠物形象（连侧边把手一起隐藏）。</summary>
@@ -168,6 +175,16 @@ public sealed class AppSettings
     public bool ShowCountdownOnPet { get; set; } = true;
     /// <summary>考试/重要日期倒计时事件列表。</summary>
     public List<CountdownEventItem> CountdownEvents { get; set; } = new();
+    // ---------------- v1.16：午间时段（生日庆祝与大屏模式共用） ----------------
+    /// <summary>午间开始时间 "HH:mm"（默认 12:05）；生日庆祝与大屏模式共用。</summary>
+    public string LunchStartTime { get; set; } = LunchTime.DefaultStart;
+    /// <summary>午间结束时间 "HH:mm"（默认 12:50）；生日庆祝与大屏模式共用。</summary>
+    public string LunchEndTime { get; set; } = LunchTime.DefaultEnd;
+    // ---------------- v1.16：午间生日庆祝 ----------------
+    /// <summary>当天有学生/老师过生日时，是否在午间时段随机触发一次午间生日庆祝（一天一次）。</summary>
+    public bool BirthdayCelebrationEnabled { get; set; } = true;
+    /// <summary>生日庆祝时是否播放轻柔提示音（默认开，可关；不朗读、不放大音量）。</summary>
+    public bool BirthdayCelebrationSoundEnabled { get; set; } = true;
     public bool EnableQuips { get; set; } = true;
     /// <summary>使用本地台词生成器（模板+语料组合，零联网），比固定台词库更不容易重复。</summary>
     public bool UseLocalQuipGenerator { get; set; } = true;
@@ -224,6 +241,12 @@ public sealed class AppSettings
         RemoteMessageHistoryLimit = Math.Clamp(RemoteMessageHistoryLimit, 20, 10000);
         // v1.15.0：agent-key 去除首尾空白（空字符串 = 不携带；不让空白字符被当成密钥）。
         RemoteRelayAgentKey = (RemoteRelayAgentKey ?? "").Trim();
+        DutyPhotoDirectory = (DutyPhotoDirectory ?? "").Trim();
+        DutyPhotoMaxTotalMB = Math.Clamp(DutyPhotoMaxTotalMB <= 0 ? 2048 : DutyPhotoMaxTotalMB, 100, 20480);
+        // v1.16：午间时段规范化（"HH:mm"，非法回退默认；结束不晚于开始时整对回退默认）。
+        var lunchRange = LunchTime.NormalizeRange(LunchStartTime, LunchEndTime);
+        LunchStartTime = lunchRange.Start;
+        LunchEndTime = lunchRange.End;
         ClassDurationMinutes = Math.Clamp(ClassDurationMinutes, SettingsRanges.ClassDurationMinutesMin, SettingsRanges.ClassDurationMinutesMax);
         BellOffsetSeconds = Math.Clamp(BellOffsetSeconds, -60, 60);
         NoticeDurationSeconds = Math.Clamp(NoticeDurationSeconds, SettingsRanges.NoticeDurationSecondsMin, SettingsRanges.NoticeDurationSecondsMax);
@@ -426,6 +449,11 @@ public sealed class AiSettings
     public string ApiBaseUrl { get; set; } = "https://api.deepseek.com/v1";
     public string ApiKey { get; set; } = "";
     public string ApiModel { get; set; } = "deepseek-chat";
+    /// <summary>
+    /// v1.16：聊天窗口的提供方偏好：local（本地模型，默认）或 api（用户自己的 OpenAI 兼容 API Key）。
+    /// 旧版 settings.json 没有这个字段时按默认 local 处理；即使偏好 api，没有可用 Key 时也不会偷偷走 API。
+    /// </summary>
+    public string ChatProviderPreference { get; set; } = "local";
     /// <summary>v1.11.0：传旨朗读引擎：sapi（系统语音）或 piper（本地自然语音）。</summary>
     public string TtsEngine { get; set; } = "sapi";
     public string PiperExePath { get; set; } = "";
@@ -440,6 +468,7 @@ public sealed class AiSettings
         ApiBaseUrl = string.IsNullOrWhiteSpace(ApiBaseUrl) ? "https://api.deepseek.com/v1" : ApiBaseUrl.Trim();
         ApiKey ??= "";
         ApiModel = string.IsNullOrWhiteSpace(ApiModel) ? "deepseek-chat" : ApiModel.Trim();
+        ChatProviderPreference = string.Equals(ChatProviderPreference?.Trim(), "api", StringComparison.OrdinalIgnoreCase) ? "api" : "local";
         TtsEngine = string.Equals(TtsEngine, "piper", StringComparison.OrdinalIgnoreCase) ? "piper" : "sapi";
         PiperExePath ??= "";
         PiperModelPath ??= "";

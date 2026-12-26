@@ -21,6 +21,8 @@ public static class PickerTests
         var rosters = new RosterService(settings, ws.File("rosters.json"), () => now);
         var roster = rosters.CreateManual("高一(3)班", students);
         rosters.SetActive(roster.Id);
+        // v1.16：本用例验证关闭轮转池后的旧“间隔 4 次”算法（轮转池默认开启的行为见 RegressionV116Pick）。
+        settings.Current.PickRotationPoolEnabled = false;
         var picker = new PickService(rosters, settings, () => now, () => null, ws.File("pick-history.json"), persistHistory: false);
 
         var lastPickIndex = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -61,6 +63,8 @@ public static class PickerTests
         var rosters = new RosterService(settings, ws.File("rosters.json"), () => now);
         var roster = rosters.CreateManual("高一(3)班", students);
         rosters.SetActive(roster.Id);
+        // v1.16：本用例验证关闭轮转池后的旧“窗口内最多 2 次”算法。
+        settings.Current.PickRotationPoolEnabled = false;
         var picker = new PickService(rosters, settings, () => now, () => null, ws.File("pick-history.json"), persistHistory: false);
 
         var windowCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -107,6 +111,8 @@ public static class PickerTests
         var rosters = new RosterService(settings, ws.File("rosters.json"), () => now);
         var roster = rosters.CreateManual("高一(3)班", students);
         rosters.SetActive(roster.Id);
+        // v1.16：本用例验证关闭轮转池后的旧算法跨课时行为。
+        settings.Current.PickRotationPoolEnabled = false;
         var picker = new PickService(rosters, settings, () => now, () => null, ws.File("pick-history.json"), persistHistory: false);
 
         var sessionStart = BaseTime;
@@ -341,6 +347,8 @@ public static class PickerTests
             new Student { Id = "20260102", Name = "乙同学" }
         });
         rosters.SetActive(roster.Id);
+        // v1.16：本用例验证关闭轮转池后的旧兜底算法（小班不死锁）。
+        settings.Current.PickRotationPoolEnabled = false;
         var picker = new PickService(rosters, settings, () => now, () => null, ws.File("pick-history.json"), persistHistory: false);
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);

@@ -16,6 +16,7 @@ public static class NativeMethods
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_NOOWNERZORDER = 0x0200;
@@ -139,11 +140,17 @@ public static class NativeMethods
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfoNative(IntPtr hMonitor, ref MONITORINFO lpmi);
 
-    [DllImport("shcore.dll")]
+    // v1.16 修复：此前缺少 EntryPoint，托管方法名 GetDpiForMonitorNative 在 shcore.dll 中不存在，
+    // 每次调用都抛 EntryPointNotFoundException 并被 catch 吞掉 → 缩放恒按 1.0 处理。
+    // 在 175% 缩放的屏幕上，宠物窗把 2520 DIP 当成工作区右缘，WPF 再乘 1.75 → 窗口落到物理 (4172,2517) 屏外。
+    [DllImport("shcore.dll", EntryPoint = "GetDpiForMonitor")]
     private static extern int GetDpiForMonitorNative(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll", EntryPoint = "GetDpiForSystem")]
     private static extern uint GetDpiForSystemNative();
+
+    [DllImport("user32.dll", EntryPoint = "GetDpiForWindow")]
+    private static extern uint GetDpiForWindowNative(IntPtr hWnd);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowRect")]
     private static extern bool GetWindowRectNative(IntPtr hWnd, out RECT lpRect);
@@ -243,6 +250,44 @@ public static class NativeMethods
             work.DipBottom - (windowDipTop + bottomEdgeInWindowDip));
     }
 
+    /// <summary>持久化边距上限（DIP），与 AppSettings.Normalize 的 [0,4000] 一致。</summary>
+    public const double MaxPersistedMarginDip = 4000;
+
+    /// <summary>
+    /// v1.16：清洗持久化/外部传入的边距——NaN/Infinity 回退到 <paramref name="fallback"/>（默认 0），再限制到 [0, max]。
+    /// 旧版（v1.15 的 DPI 换算回归）或手改 settings.json 可能留下非法/超大边距，启动时必须先经过这里。
+    /// </summary>
+    public static double SanitizeMarginDip(double value, double fallback = 0, double max = MaxPersistedMarginDip)
+    {
+        var safeFallback = double.IsNaN(fallback) || double.IsInfinity(fallback) ? 0 : Math.Clamp(fallback, 0, max);
+        if (double.IsNaN(value) || double.IsInfinity(value)) return safeFallback;
+        return Math.Clamp(value, 0, max);
+    }
+
+    /// <summary>
+    /// v1.16：宠物窗（可见态）左上角的 DIP 位置 = 清洗边距 + 按目标显示器工作区（物理 + DPI 缩放）还原 + 夹回工作区。
+    /// <paramref name="petRightInWindowDip"/> / <paramref name="petBottomInWindowDip"/> 是宠物主体右缘/下缘在窗口内的 DIP 偏移
+    /// （窗口四周还有 24 DIP 透明留白）。边距超过工作区尺寸视为坏值（旧 DPI 语义/换屏/手改），按 0 贴右下角；
+    /// 其余任何值经 ClampWindowDipPosition 后都保证宠物主体完整落在工作区内。
+    /// </summary>
+    public static (double Left, double Top) ComputePetWindowDipPosition(
+        double petRightInWindowDip, double petBottomInWindowDip,
+        double rawRightMarginDip, double rawBottomMarginDip,
+        MonitorWorkArea work)
+    {
+        // 非法/未初始化的显示器信息（例如 default 结构体，Scale=0 → Dip 为 NaN）：退回原点，绝不返回 NaN。
+        if (!work.IsValid) return (0, 0);
+        var bodyW = Math.Max(1, petRightInWindowDip);
+        var bodyH = Math.Max(1, petBottomInWindowDip);
+        var right = SanitizeMarginDip(rawRightMarginDip);
+        var bottom = SanitizeMarginDip(rawBottomMarginDip);
+        if (right > work.DipWidth - 1) right = 0;
+        if (bottom > work.DipHeight - 1) bottom = 0;
+        var (left, top) = ComputeWindowDipFromMargins(bodyW, bodyH, right, bottom,
+            work.PhysLeft, work.PhysTop, work.PhysRight, work.PhysBottom, work.ScaleX, work.ScaleY);
+        return ClampWindowDipPosition(left, top, bodyW, bodyH, work);
+    }
+
     /// <summary>把窗口物理左上角夹进显示器物理工作区（窗口比工作区大时贴右/下边，与 ClampWindowDipPosition 同语义）。</summary>
     public static (double Left, double Top) ClampWindowPhysicalPosition(
         double leftPhys, double topPhys, double windowPhysWidth, double windowPhysHeight, MonitorWorkArea work)
@@ -312,7 +357,24 @@ public static class NativeMethods
         try
         {
             var hmon = MonitorFromWindowNative(hwnd, MONITOR_DEFAULTTONEAREST);
-            return TryGetMonitorWorkArea(hmon, out area);
+            if (!TryGetMonitorWorkArea(hmon, out area)) return false;
+            // v1.16：WPF 的 Window.Left/Top 按“窗口自身 DPI”换算物理坐标，优先用 GetDpiForWindow 与 WPF 口径严格对齐；
+            // 失败时保留 GetDpiForMonitor 的结果（两者在 PerMonitorV2 下对同一窗口所在屏应一致）。
+            try
+            {
+                var dpi = GetDpiForWindowNative(hwnd);
+                if (dpi > 0)
+                {
+                    var s = dpi / 96.0;
+                    area = CreateMonitorWorkArea(area.Handle, area.IsPrimary, area.PhysLeft, area.PhysTop,
+                        area.PhysRight, area.PhysBottom, s, s);
+                }
+            }
+            catch
+            {
+                // user32 GetDpiForWindow 不可用（Win10 1607 之前）时沿用 GetDpiForMonitor 的缩放
+            }
+            return area.IsValid;
         }
         catch
         {

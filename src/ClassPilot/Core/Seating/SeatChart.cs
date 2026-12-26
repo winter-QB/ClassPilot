@@ -86,7 +86,10 @@ public sealed class SeatChartSettings
     public int RightGuardianCount { get; set; } = 1;
     public List<GuardianSeatAssignment> GuardianSeats { get; set; } = new();
 
-    /// <summary>导出/预览时讲台是否在纸张下方；下方时学生姓名旋转 180°。</summary>
+    /// <summary>
+    /// 导出/预览时讲台是否在纸张下方（倒转排列）。v1.16 起：下方时整张座位表旋转 180°（行、列、护法列、过道列全部镜像），
+    /// 讲台与学生的相对位置不变，所有文字保持正向可读（不再旋转姓名）。
+    /// </summary>
     public bool PodiumAtBottom { get; set; } = false;
 
     public SeatChartSettings Clone()
@@ -355,6 +358,19 @@ public static class SeatChartLogic
 
     public static SeatAssignment? FindSeat(SeatChartSettings cfg, int col, int row)
         => cfg.Seats.FirstOrDefault(s => s.Column == col && s.Row == row);
+
+    /// <summary>
+    /// v1.16：座位表“倒转”（讲台在纸张下方）的坐标映射——整表旋转 180°：行 r → totalRows-1-r、列 c → totalCols-1-c。
+    /// 正常坐标系 = 讲台在上、列序“从窗到门”、行序“从讲台往后”、左护法列在左/右护法列在右、过道列夹在组间。
+    /// 预览（SeatChartWindow）与导出（SeatChartExporter）共用这一映射，保证两者排列完全一致、文字不旋转。
+    /// 参数与返回值都是 0 基“正常坐标系”的物理行/列下标（totalRows 含讲台行、totalCols 含护法列与过道列）。
+    /// </summary>
+    public static int MapDisplayRow(int normalRow, int totalRows, bool rotated)
+        => rotated ? totalRows - 1 - normalRow : normalRow;
+
+    /// <summary>v1.16：见 <see cref="MapDisplayRow"/>；列方向同样按整表旋转 180° 镜像。</summary>
+    public static int MapDisplayCol(int normalCol, int totalCols, bool rotated)
+        => rotated ? totalCols - 1 - normalCol : normalCol;
 
     public static GuardianSeatAssignment? FindGuardian(SeatChartSettings cfg, string side, int slot)
         => cfg.GuardianSeats.FirstOrDefault(s => s.Side == side && s.Slot == slot);

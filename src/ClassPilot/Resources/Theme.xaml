@@ -201,6 +201,42 @@
         </Setter>
     </Style>
 
+    <!-- v1.16 蓝底白字（扁平蓝按钮）：供原来只设 Background="#317FFF" Foreground="White" 的按钮使用。
+         WPF 默认按钮模板在悬浮/按下时会把背景改成浅蓝 #BEE6FD、禁用时改成浅灰并强制灰字，
+         会让白字对比度骤降甚至变灰；这里用独立模板保证常态 / 悬浮 / 按下 / 禁用全程蓝底白字（禁用为半透明白）。 -->
+    <Style TargetType="Button" x:Key="Button.Blue">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Regular}" />
+        <Setter Property="FontSize" Value="{StaticResource FontSize.Sm}" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background" Value="#317FFF" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="16,8" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"
+                                          TextElement.Foreground="{TemplateBinding Foreground}" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="#4A8CFF" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="#0051D6" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="bd" Property="Opacity" Value="0.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- 普通滚动条（薄，圆角） -->
     <Style TargetType="ScrollBar">
         <Setter Property="Width" Value="8" />

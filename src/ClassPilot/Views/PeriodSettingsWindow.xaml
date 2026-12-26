@@ -30,8 +30,23 @@
         <!-- v1.15.0：提示条改为白底深字 + 浅蓝描边，保证对比度。 -->
         <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#D6E4FF" BorderThickness="1"
                 CornerRadius="8" Padding="12,8" Margin="0,14,0,14">
-            <TextBlock FontSize="12" Foreground="#1F2329" TextWrapping="Wrap"
-                       Text="时间格式支持 HH:mm 或 HH:mm:ss（例如 08:00、08:00:30）。结束时间必须晚于开始时间，且各节之间不能重叠；午休/课间也要满足结束晚于开始。" />
+            <StackPanel>
+                <TextBlock FontSize="12" Foreground="#1F2329" TextWrapping="Wrap"
+                           Text="时间格式支持 HH:mm 或 HH:mm:ss（例如 08:00、08:00:30）。结束时间必须晚于开始时间，且各节之间不能重叠；午休/课间也要满足结束晚于开始。" />
+                <!-- v1.16：午间时段（生日庆祝与大屏模式共用） -->
+                <StackPanel Orientation="Horizontal" Margin="0,9,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="午间时段（生日庆祝与大屏模式共用）" FontFamily="{StaticResource Font.Medium}" FontWeight="SemiBold"
+                               FontSize="12.5" Foreground="#1F2329" VerticalAlignment="Center" />
+                    <TextBlock Text="开始" FontSize="12" Foreground="#6B7280" VerticalAlignment="Center" Margin="18,0,6,0" />
+                    <TextBox x:Name="LunchStartBox" Width="70" Style="{StaticResource Input.TextBox}" FontSize="12.5"
+                             Padding="8,4" VerticalContentAlignment="Center" ToolTip="午间开始时间，例如 12:05" />
+                    <TextBlock Text="结束" FontSize="12" Foreground="#6B7280" VerticalAlignment="Center" Margin="14,0,6,0" />
+                    <TextBox x:Name="LunchEndBox" Width="70" Style="{StaticResource Input.TextBox}" FontSize="12.5"
+                             Padding="8,4" VerticalContentAlignment="Center" ToolTip="午间结束时间，例如 12:50" />
+                    <TextBlock Text="（HH:mm，默认 12:05 – 12:50；生日庆祝每天只在这段时间内随机触发一次）" FontSize="11.5"
+                               Foreground="#6B7280" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </StackPanel>
         </Border>
 
         <!-- 主体 -->

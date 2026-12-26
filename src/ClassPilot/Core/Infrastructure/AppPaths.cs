@@ -77,6 +77,10 @@ public static class AppPaths
     public static string TimetableFile => Path.Combine(Root, "timetable.json");
     public static string OverridesFile => Path.Combine(Root, "overrides.json");
     public static string PickHistoryFile => Path.Combine(Root, "pick-history.json");
+    /// <summary>v1.16：全班不重复轮转池状态（当前轮剩余学生键、轮次）。</summary>
+    public static string PickCycleFile => Path.Combine(Root, "pick-cycle.json");
+    /// <summary>v1.16：定时传旨与消息模板（scheduled-decrees.json）。</summary>
+    public static string ScheduledDecreesFile => Path.Combine(Root, "scheduled-decrees.json");
 
     /// <summary>%APPDATA%\ClassPilot\logs</summary>
     public static string LogsDir

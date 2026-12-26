@@ -118,6 +118,8 @@
                                             Binding="{Binding Name, UpdateSourceTrigger=LostFocus}" />
                         <DataGridTextColumn Header="成绩" Width="120"
                                             Binding="{Binding Score, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
+                        <DataGridTextColumn Header="生日（可选）" Width="130"
+                                            Binding="{Binding Birthday, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>
@@ -131,7 +133,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="批量粘贴（一行一个姓名；也支持“学号 姓名 成绩”或“学号,姓名,成绩”）"
+                    <TextBlock Text="批量粘贴（一行一个姓名；也支持“学号 姓名 成绩 生日”或“学号,姓名,成绩,生日”，生日可写 2008-09-01 或 09-01）"
                                FontSize="12" Foreground="#6B7280" Margin="0,0,0,6" />
                     <TextBox x:Name="PasteBox" Style="{StaticResource Input.TextBox}" Height="84"
                              AcceptsReturn="True" TextWrapping="NoWrap"
@@ -159,6 +161,7 @@
                                 <DataGridTextColumn Header="学号" Width="150" Binding="{Binding Id}" />
                                 <DataGridTextColumn Header="姓名" Width="*" Binding="{Binding Name}" />
                                 <DataGridTextColumn Header="成绩" Width="90" Binding="{Binding Score}" />
+                                <DataGridTextColumn Header="生日" Width="110" Binding="{Binding Birthday}" />
                             </DataGrid.Columns>
                         </DataGrid>
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">

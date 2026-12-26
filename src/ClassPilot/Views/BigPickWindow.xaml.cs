@@ -7,7 +7,8 @@ using ClassPilot.Core.Models;
 
 namespace ClassPilot.Views;
 
-/// <summary>v1.10.0：全屏大字抽签，仍复用公平抽签服务；可给本次结果 +1 分。</summary>
+/// <summary>v1.10.0：全屏大字抽签，仍复用公平抽签服务；可给本次结果 +1 分。
+/// v1.16：开启“不重复轮转池”时，顶部显示当前轮次与“本轮还剩 N 人”，抽完提示下一次开启新一轮。</summary>
 public partial class BigPickWindow : Window
 {
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(55) };
@@ -32,10 +33,36 @@ public partial class BigPickWindow : Window
             ? "还没有可用的花名册"
             : $"{_roster.Name} · 大屏抽签";
         StartButton.IsEnabled = _roster is not null;
+        UpdateCycleLabel();
     }
 
     private void OnStartClick(object sender, RoutedEventArgs e) => StartRoll();
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>v1.16：刷新“第 K 轮 · 本轮还剩 N 人”提示（关闭轮转池时说明走旧算法）。</summary>
+    private void UpdateCycleLabel()
+    {
+        try
+        {
+            if (!AppServices.IsInitialized) return;
+            var svc = AppServices.Current;
+            if (!svc.Settings.Current.PickRotationPoolEnabled)
+            {
+                CycleLabel.Text = "当前：旧版间隔抽签（不重复轮转池已关闭）";
+                return;
+            }
+            var cycle = svc.Picker.CycleNumber;
+            var remaining = svc.Picker.CycleRemainingCount;
+            if (cycle <= 0) { CycleLabel.Text = ""; return; }
+            CycleLabel.Text = remaining <= 0
+                ? $"不重复轮转池 · 第 {cycle} 轮已抽完，下次抽签开启第 {cycle + 1} 轮"
+                : $"不重复轮转池 · 第 {cycle} 轮 · 本轮还剩 {remaining} 人";
+        }
+        catch (Exception ex)
+        {
+            Log.Error("刷新大屏抽签轮次提示失败", ex);
+        }
+    }
 
     private void StartRoll()
     {
@@ -98,6 +125,19 @@ public partial class BigPickWindow : Window
         NameText.Text = _result.Student.DisplayName;
         IdText.Text = _result.Student.HasId ? _result.Student.DisplayId : "";
         HintText.Text = "抽中的是";
+        try
+        {
+            var picker = AppServices.Current.Picker;
+            if (AppServices.Current.Settings.Current.PickRotationPoolEnabled && picker.CycleNumber > 0)
+            {
+                var left = picker.CycleRemainingCount;
+                HintText.Text = left <= 0
+                    ? $"抽中的是 · 第 {picker.CycleNumber} 轮已抽完，下次抽签开启第 {picker.CycleNumber + 1} 轮"
+                    : $"抽中的是 · 第 {picker.CycleNumber} 轮 · 本轮还剩 {left} 人";
+            }
+        }
+        catch (Exception ex) { Log.Error("刷新大屏抽签剩余人数失败", ex); }
+        UpdateCycleLabel();
         StartButton.IsEnabled = true;
         SetButtonText(StartButton, "再抽一次");
         PointButton.Visibility = _result.Student.IsValid ? Visibility.Visible : Visibility.Collapsed;

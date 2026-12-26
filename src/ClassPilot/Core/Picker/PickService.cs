@@ -18,6 +18,10 @@ namespace ClassPilot.Core.Picker;
 /// 4. 约束不可满足时按“窗口内次数最少 → 间隔最久”兜底，<b>绝不死锁</b>；
 /// 5. 每节课开始 <see cref="ResetSession"/> 重置“本节课窗口”计数；滚动窗口仍按时间戳判断；
 /// 6. 抽签历史持久化到 <c>pick-history.json</c>，只保留最近 30 天。
+/// 7. v1.16「不重复轮转池」：设置 <c>PickRotationPoolEnabled</c>（默认开）时，改为对当前激活花名册维护
+///    “本轮剩余池”——每抽 1 人移除 1 人（CSPRNG 等概率），本轮每人恰好一次；抽完后的下一次抽签自动开启新一轮。
+///    池状态持久化到 <c>pick-cycle.json</c>，重启续池；花名册增删或切换名单时重置该名单的池。
+///    关闭开关时回到上面的旧算法（保留原测试行为）。
 ///
 /// 所有时间通过 <c>Func&lt;DateTime&gt;</c> 注入，便于测试；窗口时长通过快照提供器注入。
 /// </summary>
@@ -40,10 +44,14 @@ public sealed class PickService : IPickService
     private readonly Func<DateTime> _now;
     private readonly Func<ScheduleSnapshot?> _snapshotProvider;
     private readonly string _historyPath;
+    private readonly string _cyclePath;
     private readonly bool _persistHistory;
 
     /// <summary>按时间升序的抽签历史（内存中只保留最近 30 天）。</summary>
     private List<PickRecord> _history = new();
+
+    /// <summary>v1.16：不重复轮转池状态（null 表示尚未建立/已失效，按“全员在池、第 1 轮”处理）。</summary>
+    private PickCycleState? _cycle;
 
     /// <summary>本节课开始时刻；<see cref="DateTime.MinValue"/> 表示尚未重置过会话（按滚动时间窗口判断）。</summary>
     private DateTime _sessionStart = DateTime.MinValue;
@@ -64,15 +72,22 @@ public sealed class PickService : IPickService
         Func<DateTime>? now = null,
         Func<ScheduleSnapshot?>? snapshotProvider = null,
         string? historyFilePath = null,
-        bool persistHistory = true)
+        bool persistHistory = true,
+        string? cycleFilePath = null)
     {
         _rosters = rosters ?? throw new ArgumentNullException(nameof(rosters));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _now = now ?? (() => DateTime.Now);
         _snapshotProvider = snapshotProvider ?? DefaultSnapshot;
         _historyPath = historyFilePath ?? AppPaths.PickHistoryFile;
+        // 轮转池默认与抽签历史放在同一目录（测试传入临时历史路径时不会写到真实用户数据目录）。
+        _cyclePath = cycleFilePath
+                     ?? (historyFilePath is not null
+                         ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(historyFilePath)) ?? ".", "pick-cycle.json")
+                         : AppPaths.PickCycleFile);
         _persistHistory = persistHistory;
         LoadHistory();
+        LoadCycle();
     }
 
     // =========================================================================
@@ -95,13 +110,39 @@ public sealed class PickService : IPickService
     /// <summary>当前抽签窗口时长：优先使用“当前这节课”的真实时长（精确到秒），否则用设置的课时长。</summary>
     public TimeSpan CurrentWindow => CurrentWindowCore();
 
+    /// <summary>v1.16：不重复轮转池——当前花名册本轮还剩多少人可抽。</summary>
+    public int CycleRemainingCount => GetCycleInfo().RemainingCount;
+
+    /// <summary>v1.16：不重复轮转池——当前花名册当前轮次（从 1 开始）。</summary>
+    public int CycleNumber => GetCycleInfo().CycleNumber;
+
+    /// <summary>v1.16：读取某份花名册（默认当前激活）当前的轮转池快照；不修改/不持久化状态。无名单时返回 <see cref="PickCycleInfo.Empty"/>。</summary>
+    public PickCycleInfo GetCycleInfo(string? rosterId = null)
+    {
+        lock (_gate)
+        {
+            Roster roster;
+            try { roster = ResolveRoster(rosterId); }
+            catch { return PickCycleInfo.Empty; }
+            var students = roster.Students.Where(s => s.IsValid).ToList();
+            if (students.Count == 0) return new PickCycleInfo(roster.Id, 0, 0, 0);
+            var keys = DistinctKeys(students);
+            var (cycleNumber, remaining) = EffectiveCycle(roster, students, keys);
+            return new PickCycleInfo(roster.Id, cycleNumber, remaining.Count, keys.Count);
+        }
+    }
+
     public PickResult Pick(string? rosterId = null, bool announce = true)
     {
         PickResult result;
         lock (_gate)
         {
             result = PickCore(rosterId);
-            if (_persistHistory) SaveHistory();
+            if (_persistHistory)
+            {
+                SaveHistory();
+                SaveCycle();
+            }
         }
 
         if (announce)
@@ -140,6 +181,82 @@ public sealed class PickService : IPickService
             throw new InvalidOperationException("当前花名册还没有学生，请先导入或手动录入花名册。");
 
         var now = _now();
+        // v1.16：默认走“全班不重复轮转池”；设置关闭时走下面的旧算法（保持旧测试/旧行为）。
+        if (_settings.Current.PickRotationPoolEnabled)
+            return PickFromCycle(roster, students, now);
+
+        return PickLegacy(roster, students, now);
+    }
+
+    // ---------------------------------------------------------------------
+    // v1.16：全班不重复轮转池
+    // ---------------------------------------------------------------------
+
+    private PickResult PickFromCycle(Roster roster, List<Student> students, DateTime now)
+    {
+        var keys = DistinctKeys(students);
+        int cycleNumber;
+        List<string> remaining;
+        if (_cycle is not null && MatchesRoster(_cycle, roster, keys))
+        {
+            cycleNumber = _cycle.CycleNumber;
+            remaining = _cycle.RemainingKeys.Distinct(StringComparer.Ordinal).ToList();
+        }
+        else
+        {
+            // 首次使用 / 换了花名册 / 花名册增删：为这份名单建立第 1 轮池。
+            cycleNumber = 1;
+            remaining = new List<string>(keys);
+        }
+
+        if (remaining.Count == 0)
+        {
+            // 上一轮已经全部抽完：现在开启新一轮（轮次 +1，全员重新入池）。
+            cycleNumber++;
+            remaining = new List<string>(keys);
+        }
+        if (remaining.Count == 0)
+            throw new InvalidOperationException("当前花名册还没有学生，请先导入或手动录入花名册。");
+
+        // CSPRNG 等概率从“本轮剩余池”里抽 1 人：一轮内每人恰好被抽到一次。
+        var index = RandomNumberGenerator.GetInt32(remaining.Count);
+        var chosenKey = remaining[index];
+        remaining.RemoveAt(index);
+
+        var chosen = students.First(st => string.Equals(st.Key, chosenKey, StringComparison.Ordinal));
+        _cycle = new PickCycleState
+        {
+            RosterId = roster.Id,
+            CycleNumber = cycleNumber,
+            AllKeys = keys,
+            RemainingKeys = remaining,
+            UpdatedAt = now
+        };
+        _sessionPickCount++;
+
+        _history.Add(new PickRecord
+        {
+            RosterId = roster.Id,
+            StudentKey = chosen.Key,
+            StudentId = chosen.DisplayId,
+            StudentName = chosen.DisplayName,
+            PickedAt = now
+        });
+        TrimHistory(now);
+
+        return new PickResult
+        {
+            Roster = roster,
+            Student = chosen,
+            DisplayMode = roster.DisplayModeOverride ?? _settings.Current.PickDisplay,
+            PickedAt = now,
+            SessionPickIndex = _sessionPickCount
+        };
+    }
+
+    /// <summary>旧算法（窗口内最多 2 次 + 间隔 4 人 + 兜底）。仅当 <c>PickRotationPoolEnabled=false</c> 时使用。</summary>
+    private PickResult PickLegacy(Roster roster, List<Student> students, DateTime now)
+    {
         var windowStart = now - CurrentWindowCore();
         if (_sessionStart != DateTime.MinValue && _sessionStart > windowStart)
             windowStart = _sessionStart; // 本节课开始后重新计数；滚动窗口仍按时间戳/会话起点判断
@@ -207,6 +324,49 @@ public sealed class PickService : IPickService
             PickedAt = now,
             SessionPickIndex = _sessionPickCount
         };
+    }
+
+    /// <summary>当前花名册全部有效学生的去重键（保持花名册顺序）。</summary>
+    private static List<string> DistinctKeys(IReadOnlyList<Student> students)
+    {
+        var keys = new List<string>(students.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var student in students)
+        {
+            var key = student.Key;
+            if (key.Length == 0) continue;
+            if (seen.Add(key)) keys.Add(key);
+        }
+        return keys;
+    }
+
+    /// <summary>持久化状态是否仍适用于这份花名册：同一名单 Id、学生集合没变、剩余键都属于当前名单。</summary>
+    private static bool MatchesRoster(PickCycleState state, Roster roster, IReadOnlyList<string> keys)
+    {
+        if (state.CycleNumber < 1) return false;
+        if (!string.Equals(state.RosterId, roster.Id, StringComparison.Ordinal)) return false;
+        if (state.AllKeys is null || state.RemainingKeys is null) return false;
+        if (state.AllKeys.Count != keys.Count) return false;
+        var all = new HashSet<string>(state.AllKeys, StringComparer.Ordinal);
+        var current = new HashSet<string>(keys, StringComparer.Ordinal);
+        if (all.Count != current.Count) return false;
+        foreach (var key in keys)
+            if (!all.Contains(key)) return false;
+        var remainingSeen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in state.RemainingKeys)
+        {
+            if (!current.Contains(key)) return false;
+            if (!remainingSeen.Add(key)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>不改动状态地得出“当前生效的轮次与剩余池”：状态失效时视为第 1 轮、全员在池。</summary>
+    private (int CycleNumber, List<string> RemainingKeys) EffectiveCycle(Roster roster, IReadOnlyList<Student> students, IReadOnlyList<string> keys)
+    {
+        if (_cycle is not null && MatchesRoster(_cycle, roster, keys))
+            return (_cycle.CycleNumber, _cycle.RemainingKeys.Distinct(StringComparer.Ordinal).ToList());
+        return (1, keys.ToList());
     }
 
     private static Dictionary<string, int> CountInWindow(IEnumerable<PickRecord> records, DateTime windowStart)
@@ -319,6 +479,44 @@ public sealed class PickService : IPickService
         catch (Exception ex)
         {
             Log.Error("保存抽签历史失败", ex);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // v1.16：轮转池持久化（pick-cycle.json；原子写由 SafeJsonStore 保证）
+    // -------------------------------------------------------------------------
+
+    private void LoadCycle()
+    {
+        try
+        {
+            var loaded = SafeJsonStore.Load<PickCycleState?>(_cyclePath, () => null);
+            if (loaded is null || string.IsNullOrWhiteSpace(loaded.RosterId) || loaded.CycleNumber < 1)
+            {
+                _cycle = null;
+                return;
+            }
+            loaded.AllKeys ??= new List<string>();
+            loaded.RemainingKeys ??= new List<string>();
+            _cycle = loaded;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("读取抽签轮转池失败，将从新一轮开始", ex);
+            _cycle = null;
+        }
+    }
+
+    private void SaveCycle()
+    {
+        if (_cycle is null) return;
+        try
+        {
+            SafeJsonStore.Save(_cyclePath, _cycle);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("保存抽签轮转池失败", ex);
         }
     }
 

@@ -26,7 +26,7 @@
                                TextAlignment="Center" TextWrapping="Wrap" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
                         <Button x:Name="StartButton" Content="启动服务" Padding="22,9" Margin="0,0,10,0"
-                                Click="OnStartClick" Background="#317FFF" Foreground="White" BorderThickness="0" />
+                                Click="OnStartClick" Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" />
                         <Button x:Name="StopButton" Content="停止服务" Padding="22,9"
                                 Click="OnStopClick" Background="#F3F5F9" Foreground="#42526B" BorderThickness="0" />
                     </StackPanel>
@@ -44,7 +44,7 @@
                         <Button Content="同学码" Padding="16,8" Margin="0,0,8,0" Tag="Student"
                                 Click="OnGenerateCode" Background="#E8F0FF" Foreground="#2463D4" BorderThickness="0" />
                         <Button Content="班主任/授权码" Padding="16,8" Tag="Manager"
-                                Click="OnGenerateCode" Background="#317FFF" Foreground="White" BorderThickness="0" />
+                                Click="OnGenerateCode" Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" />
                     </StackPanel>
                     <TextBlock x:Name="CodeText" Margin="0,12,0,0" FontSize="18" FontFamily="{StaticResource Font.Bold}"
                                Foreground="#D92D20" TextWrapping="Wrap" />
@@ -66,7 +66,7 @@
                     <CheckBox x:Name="PermanentClassTeacherBox" Content="是班主任" Margin="0,12,0,0"
                               FontFamily="{StaticResource Font.Regular}" FontSize="13" Foreground="#42526B" />
                     <Button Content="生成永久密码" HorizontalAlignment="Left" Margin="0,12,0,0" Padding="18,8"
-                            Click="OnGeneratePermanent" Background="#317FFF" Foreground="White" BorderThickness="0" />
+                            Click="OnGeneratePermanent" Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" />
                     <TextBlock x:Name="PermanentCodeText" Margin="0,10,0,0" FontSize="16"
                                FontFamily="{StaticResource Font.Bold}" Foreground="#D92D20" TextWrapping="Wrap" />
                     <TextBlock Text="已有永久密码" FontSize="12" Foreground="#5B6472" Margin="0,12,0,0" />
@@ -115,7 +115,7 @@
                         <Button Content="生成中转密钥" Padding="14,7" Margin="0,0,8,0" Click="OnGenerateRelayToken"
                                 Background="#F3F5F9" Foreground="#42526B" BorderThickness="0" />
                         <Button Content="保存并连接" Padding="14,7" Margin="0,0,8,0" Click="OnSaveRelay"
-                                Background="#317FFF" Foreground="White" BorderThickness="0" />
+                                Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" />
                         <Button Content="断开中转" Padding="14,7" Click="OnStopRelay"
                                 Background="#FFECEC" Foreground="#D92D20" BorderThickness="0" />
                     </StackPanel>

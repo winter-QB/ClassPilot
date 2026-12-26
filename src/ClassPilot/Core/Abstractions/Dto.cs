@@ -22,6 +22,8 @@ public sealed class RosterImportPreview
     public int? SuggestedIdColumn { get; init; }
     public int? SuggestedNameColumn { get; init; }
     public int? SuggestedScoreColumn { get; init; }
+    /// <summary>v1.16：自动识别出的生日列（可选）。</summary>
+    public int? SuggestedBirthdayColumn { get; init; }
     public string? Warning { get; init; }
 }
 
@@ -34,6 +36,8 @@ public sealed class RosterImportOptions
     public int? IdColumn { get; set; }
     public int? NameColumn { get; set; }
     public int? ScoreColumn { get; set; }
+    /// <summary>v1.16：生日列（可选）；导入时归一化为 "MM-dd" 或 "yyyy-MM-dd"。</summary>
+    public int? BirthdayColumn { get; set; }
     public RosterSortMode SortMode { get; set; } = RosterSortMode.Original;
     public PickDisplayMode? DisplayModeOverride { get; set; }
 }

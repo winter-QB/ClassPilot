@@ -110,6 +110,7 @@ public sealed class FullBackupService
     private static void Collect(string rootDir, string entryRoot, List<(string, string, long)> files,
         string excludeFullPath, bool includeModels, bool includeLogs)
     {
+        // 整目录打包：Data 下的 duty-photos 等子目录全部包含（只按选项排除 models、logs 及 .part/.tmp/备份临时文件）。
         var root = Path.GetFullPath(rootDir);
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
         {
@@ -176,7 +177,8 @@ $oldData = $null
 $oldProg = $null
 $dataCopied = $false
 $programCopied = $false
-$jsonDataFiles = @("settings.json", "rosters.json", "timetable.json", "overrides.json", "pick-history.json", "pet-growth.json", "duty.json", "remote-keys.json")
+# 恢复前做“非空 + 可解析 JSON”预校验的数据文件清单（v1.16 起含抽签轮转、社区/老师、生日庆祝、大屏设置、定时传旨；duty-photos 为照片不在此列，随整目录复制）
+$jsonDataFiles = @("settings.json", "rosters.json", "timetable.json", "overrides.json", "pick-history.json", "pick-cycle.json", "pet-growth.json", "duty.json", "community.json", "celebrations.json", "board-settings.json", "scheduled-decrees.json", "class-site-homework.json", "class-site-settings.json", "remote-keys.json")
 
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host "  ClassPilot 完整恢复（换电脑/重装系统用）" -ForegroundColor Cyan
@@ -464,7 +466,7 @@ pause
 ClassPilot完整备份 · 换电脑 / 重装系统恢复说明
 ================================================
 
-本备份包含整个ClassPilot程序（字体、运行库、卸载程序）和你的全部数据/配置。
+本备份包含整个ClassPilot程序（字体、运行库、卸载程序）和你的全部数据/配置（数据目录整目录打包，含值日留档照片 duty-photos、小站、老师名单、生日庆祝、大屏设置、定时传旨等；AI 模型与日志默认不含）。
 
 恢复步骤（新电脑）：
 1. 把整个 zip 解压到任意目录（例如桌面）。

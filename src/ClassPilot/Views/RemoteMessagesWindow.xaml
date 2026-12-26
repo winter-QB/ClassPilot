@@ -12,10 +12,21 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Border Grid.Row="0" Background="#12305A" CornerRadius="12" Padding="16,12" Margin="0,0,0,10">
-            <StackPanel>
-                <TextBlock Text="主端 ↔ 远端消息" Foreground="White" FontSize="22" FontWeight="Bold" />
-                <TextBlock Text="选择发送对象后发消息；远端发来的文字和附件会出现在这里。" Foreground="#C7D8F5" FontSize="12" Margin="0,4,0,0" />
-            </StackPanel>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock Text="主端 ↔ 远端消息" Foreground="White" FontSize="22" FontWeight="Bold" />
+                    <TextBlock Text="选择发送对象后发消息；远端发来的文字和附件会出现在这里。" Foreground="#C7D8F5" FontSize="12" Margin="0,4,0,0" />
+                </StackPanel>
+                <!-- v1.16：定时传旨 / 消息模板入口（蓝底白字） -->
+                <Button x:Name="ScheduledDecreeButton" Grid.Column="1" Content="⏰ 定时传旨 / 消息模板" VerticalAlignment="Center"
+                        Margin="12,0,0,0" Padding="14,8" FontSize="13" FontFamily="{StaticResource Font.Medium}" Cursor="Hand"
+                        Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" Click="OnOpenScheduledClick"
+                        ToolTip="打开定时传旨与消息模板管理窗口：设置到点自动发送的传旨、发件人、收件对象、重复策略，并管理消息模板" />
+            </Grid>
         </Border>
         <Border Grid.Row="1" Background="White" CornerRadius="12" Padding="14,10" Margin="0,0,0,10">
             <StackPanel>
@@ -36,26 +47,56 @@
             </StackPanel>
         </Border>
         <Border Grid.Row="2" Background="White" CornerRadius="12" Padding="10">
-            <ListBox x:Name="MessageList" FontSize="14" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                <ListBox.ItemContainerStyle>
-                    <Style TargetType="ListBoxItem">
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="Padding" Value="4,5" />
-                    </Style>
-                </ListBox.ItemContainerStyle>
-            </ListBox>
+            <DockPanel LastChildFill="True">
+                <!-- v1.16 安全加固 H2：小站传旨待审核条（默认隐藏；有待审核消息时显示，老师审核通过前不会弹出全屏） -->
+                <Border x:Name="PendingReviewBar" DockPanel.Dock="Top" Background="#FFF7E6" BorderBrush="#F0B429" BorderThickness="1"
+                        CornerRadius="8" Padding="10,8" Margin="0,0,0,8" Visibility="Collapsed">
+                    <DockPanel LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                            <Button x:Name="ApprovePendingButton" Content="通过并全屏传旨" Padding="12,5" Margin="6,0,0,0"
+                                    Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" Cursor="Hand"
+                                    Click="OnApprovePendingClick" ToolTip="老师审核通过：清除待审核标记并立即全屏提醒（发件人、收件人一并显示），之后长期保留" />
+                            <Button x:Name="IgnorePendingButton" Content="忽略" Padding="12,5" Margin="6,0,0,0" Cursor="Hand"
+                                    Click="OnIgnorePendingClick" ToolTip="忽略这条小站传旨：不提醒、不朗读，仅在列表里标记为“已忽略”" />
+                        </StackPanel>
+                        <TextBlock x:Name="PendingReviewHint" Foreground="#7A4B00" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" Text="待审核的小站传旨" />
+                    </DockPanel>
+                </Border>
+                <ListBox x:Name="MessageList" FontSize="14" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="4,5" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
+            </DockPanel>
         </Border>
-        <Grid Grid.Row="3" Margin="0,10,0,0">
+        <StackPanel Grid.Row="3" Margin="0,10,0,0">
+            <!-- v1.16：消息模板快捷插入（选择模板 → 插入到输入框；也可管理模板） -->
+            <DockPanel Margin="0,0,0,6" LastChildFill="True">
+                <TextBlock Text="消息模板" Foreground="#5B6B85" FontSize="12" VerticalAlignment="Center" Margin="2,0,8,0" />
+                <Button x:Name="ManageTemplatesButton" Content="管理模板 / 定时传旨…" DockPanel.Dock="Right" Margin="8,0,0,0" FontSize="12"
+                        Padding="10,4" Background="#EEF3FF" Foreground="#1D4ED8" BorderThickness="0" Cursor="Hand" Click="OnOpenScheduledClick" />
+                <Button x:Name="InsertTemplateButton" Content="插入到输入框" DockPanel.Dock="Right" Margin="8,0,0,0" FontSize="12"
+                        Padding="10,4" Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" Cursor="Hand" Click="OnInsertTemplateClick"
+                        ToolTip="把选中的模板内容（已替换 {班名}/{日期}/{时间} 占位符）插入到下方输入框" />
+                <ComboBox x:Name="TemplateQuickBox" FontSize="12" MinHeight="26" DisplayMemberPath="Title"
+                          ToolTip="选择一条消息模板，再点右侧「插入到输入框」" />
+            </DockPanel>
+        <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="InputBox" FontSize="14" Padding="8,6" MinHeight="42" AcceptsReturn="True" TextWrapping="Wrap" />
-            <Button x:Name="SendButton" Grid.Column="1" Content="发送" Margin="8,0,0,0" Padding="20,6" Background="#317FFF" Foreground="White" BorderThickness="0" Click="OnSendClick" />
+            <Button x:Name="SendButton" Grid.Column="1" Content="发送" Margin="8,0,0,0" Padding="20,6" Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" Click="OnSendClick" />
             <Button x:Name="AttachButton" Grid.Column="2" Content="发送文件…" Margin="8,0,0,0" Padding="12,6" Click="OnAttachClick" />
         </Grid>
+        </StackPanel>
         <DockPanel Grid.Row="4" Margin="4,8,0,0" LastChildFill="True">
             <Button x:Name="ReceiveAttachmentButton" DockPanel.Dock="Left" Content="确认接收附件…" Padding="10,3" FontSize="12" Margin="0,0,10,0"
                     IsEnabled="False" Click="OnReceiveAttachmentClick" ToolTip="先在上方消息列表选中一条带附件的消息，再选择保存位置确认接收" />

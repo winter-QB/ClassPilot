@@ -172,6 +172,22 @@ public partial class BubbleWindow : Window
             var maxWidth = Math.Max(120, _style.MaxWidth - 80);
 
             PickHeader.Text = "抽中的是";
+            // v1.16：不重复轮转池开启时，在抽签气泡顶部小字里顺带显示“第几轮 · 本轮还剩几人”（公平透明，不做导出）。
+            try
+            {
+                if (AppServices.IsInitialized)
+                {
+                    var picker = AppServices.Current.Picker;
+                    if (AppServices.Current.Settings.Current.PickRotationPoolEnabled && picker.CycleNumber > 0)
+                    {
+                        var left = picker.CycleRemainingCount;
+                        PickHeader.Text = left <= 0
+                            ? $"抽中的是 · 第 {picker.CycleNumber} 轮已抽完，下次开启第 {picker.CycleNumber + 1} 轮"
+                            : $"抽中的是 · 第 {picker.CycleNumber} 轮 · 本轮还剩 {left} 人";
+                    }
+                }
+            }
+            catch { /* 轮转池小字失败不影响抽签结果展示 */ }
             PickId.Text = id;
             PickId.Visibility = string.IsNullOrEmpty(id) ? Visibility.Collapsed : Visibility.Visible;
             PickName.Text = name;

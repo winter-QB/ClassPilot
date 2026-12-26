@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using ClassPilot.Core.Abstractions;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 
@@ -71,6 +72,18 @@ public partial class PeriodSettingsWindow : Window
         }
 
         PeriodHint.Text = $"共 {_periods.Count} 节，最后一节 {(_periods.Count > 0 ? _periods[^1].EndText : "-")} 结束";
+        // v1.16：午间时段（生日庆祝与大屏模式共用，存在 AppSettings.LunchStartTime / LunchEndTime）
+        try
+        {
+            var s = AppServices.Current.Settings.Current;
+            LunchStartBox.Text = LunchTime.NormalizeOne(s.LunchStartTime, LunchTime.DefaultStart);
+            LunchEndBox.Text = LunchTime.NormalizeOne(s.LunchEndTime, LunchTime.DefaultEnd);
+        }
+        catch
+        {
+            LunchStartBox.Text = LunchTime.DefaultStart;
+            LunchEndBox.Text = LunchTime.DefaultEnd;
+        }
         SetStatus("已加载当前课表时段，修改后点击“保存”生效。", false);
     }
 
@@ -189,16 +202,30 @@ public partial class PeriodSettingsWindow : Window
             SetStatus(breakError, true);
             return;
         }
+        // v1.16：午间时段校验（HH:mm，结束晚于开始；非法回退由 AppSettings.Normalize 兜底，但这里先提示用户）
+        if (!LunchTime.TryParseRange(LunchStartBox.Text, LunchEndBox.Text, out var lunchStart, out var lunchEnd))
+        {
+            SetStatus("午间时段格式不正确：请填写 HH:mm（例如 12:05、12:50），且结束时间必须晚于开始时间。", true);
+            return;
+        }
 
         try
         {
             _timetable.SetPeriods(periods);
             _timetable.SetBreaks(breaks);
+            // v1.16：保存午间时段（生日庆祝与大屏模式共用）
+            var lunchStartText = LunchTime.Format(lunchStart);
+            var lunchEndText = LunchTime.Format(lunchEnd);
+            AppServices.Current.Settings.Update(s =>
+            {
+                s.LunchStartTime = lunchStartText;
+                s.LunchEndTime = lunchEndText;
+            });
             // v1.15.0：节次编号被 SetPeriods 按开始时间重排后，当日覆盖（换课/取消/临时时间表）也要按同一映射迁移，
             // 否则覆盖会落到别的节次上或被误丢。
             RemapOverrides(indexMap);
             ReloadFromService();
-            SetStatus("保存成功！课堂时段与午休/课间已立即生效（含抽签窗口与上下课提示）。", false, success: true);
+            SetStatus("保存成功！课堂时段、午休/课间与午间时段已立即生效（含抽签窗口、上下课提示、午间生日庆祝与大屏模式）。", false, success: true);
         }
         catch (Exception ex)
         {

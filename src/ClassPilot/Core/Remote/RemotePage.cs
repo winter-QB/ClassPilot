@@ -98,6 +98,21 @@ internal static class RemotePage
       <div id="dutyInfo" class="muted">暂无值日信息</div>
       <ul class="list" id="dutyList"></ul>
     </section>
+    <!-- v1.16：值日拍照留档（拍照/选图 → 自动压缩 → 上传到班级电脑留档目录） -->
+    <section class="card" id="dutyPhotoCard">
+      <h2>值日拍照留档</h2>
+      <p class="muted" style="margin:0 0 10px">值日完成后拍一张照片（或从相册选图），会自动压缩后上传到班级电脑留档。同学和老师账号可上传，只读账号不能上传。</p>
+      <input id="dutyPhotoInput" type="file" accept="image/*" capture="environment" onchange="onDutyPhotoPicked(this)" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none">
+      <div class="grid" style="margin-top:0;grid-template-columns:1fr 1fr">
+        <button class="primary" id="dutyPhotoPickBtn" type="button" onclick="pickDutyPhoto()">📷 拍照 / 选图</button>
+        <button class="ghost" id="dutyPhotoUploadBtn" type="button" onclick="uploadDutyPhoto()" disabled>上传留档</button>
+      </div>
+      <div class="muted" id="dutyPhotoName" style="margin-top:8px">还没有选择照片。</div>
+      <div id="dutyPhotoBarWrap" class="hidden" style="margin-top:10px;height:8px;border-radius:999px;background:#e8f0ff;overflow:hidden">
+        <div id="dutyPhotoBar" style="height:100%;width:0%;background:#317fff;transition:width .15s"></div>
+      </div>
+      <div id="dutyPhotoResult" class="hidden" style="margin-top:10px;padding:10px 12px;border-radius:10px;font-size:14px;word-break:break-all"></div>
+    </section>
 
     <section class="card">
       <h2>快捷操作</h2>
@@ -432,6 +447,163 @@ function render() {
   }
 }
 
+// ===== v1.16 值日拍照留档：选图 → 压缩（最长边 1600px / JPEG 0.8；若仍大于 1.5MB 再降档）→ 上传到主端 /api/duty/photo =====
+let dutyPhotoFile = null;
+let dutyPhotoUploading = false;
+function pickDutyPhoto() {
+  if (dutyPhotoUploading) { showToast("照片正在上传，请稍候"); return; }
+  const input = $("dutyPhotoInput");
+  if (input) { input.value = ""; input.click(); }
+}
+function dutyFmtBytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+function onDutyPhotoPicked(input) {
+  const f = input && input.files && input.files[0] ? input.files[0] : null;
+  if (!f) return;
+  dutyPhotoFile = f;
+  $("dutyPhotoName").textContent = "已选择：" + (f.name || "照片") + "（" + dutyFmtBytes(f.size || 0) + "），点「上传留档」开始上传。";
+  $("dutyPhotoUploadBtn").disabled = false;
+  $("dutyPhotoResult").classList.add("hidden");
+  $("dutyPhotoBarWrap").classList.add("hidden");
+}
+function loadDutyPhotoImageLegacy(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { try { URL.revokeObjectURL(url); } catch (e) { } resolve(img); };
+    img.onerror = () => { try { URL.revokeObjectURL(url); } catch (e) { } reject(new Error("无法读取这张图片，请换一张 JPG / PNG 照片")); };
+    img.src = url;
+  });
+}
+function loadDutyPhotoImage(file) {
+  if (window.createImageBitmap) {
+    try {
+      return createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => loadDutyPhotoImageLegacy(file));
+    } catch (e) { }
+  }
+  return loadDutyPhotoImageLegacy(file);
+}
+function dataUrlToBlob(dataUrl) {
+  const parts = String(dataUrl || "").split(",");
+  if (parts.length < 2) return null;
+  const bin = atob(parts[1]); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return new Blob([out], { type: "image/jpeg" });
+}
+function canvasToJpegBlob(canvas, quality) {
+  return new Promise((resolve) => {
+    if (canvas.toBlob) canvas.toBlob((b) => resolve(b), "image/jpeg", quality);
+    else { try { resolve(dataUrlToBlob(canvas.toDataURL("image/jpeg", quality))); } catch (e) { resolve(null); } }
+  });
+}
+async function compressDutyPhoto(file) {
+  const img = await loadDutyPhotoImage(file);
+  const srcW = img.width || img.naturalWidth || 0, srcH = img.height || img.naturalHeight || 0;
+  if (!srcW || !srcH) throw new Error("无法读取图片尺寸，请换一张 JPG / PNG 照片");
+  const steps = [ { max: 1600, q: 0.8 }, { max: 1280, q: 0.7 }, { max: 1024, q: 0.62 }, { max: 800, q: 0.55 } ];
+  let blob = null;
+  for (const step of steps) {
+    const scale = Math.min(1, step.max / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale)), h = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    blob = await canvasToJpegBlob(canvas, step.q);
+    if (blob && blob.size <= 1536 * 1024) break;
+  }
+  try { if (img.close) img.close(); } catch (e) { }
+  if (!blob) throw new Error("图片压缩失败，请换一张照片重试");
+  if (blob.size > 5 * 1024 * 1024) throw new Error("照片压缩后仍然过大，请换一张尺寸小一些的照片");
+  return blob;
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => { const s = String(reader.result || ""); const i = s.indexOf(","); resolve(i >= 0 ? s.slice(i + 1) : s); };
+    reader.onerror = () => reject(new Error("读取压缩后的照片失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+async function uploadDutyPhoto() {
+  if (dutyPhotoUploading) return;
+  if (!dutyPhotoFile) { showToast("请先拍照或选择照片"); return; }
+  if (!token) { showToast("请先配对连接"); return; }
+  const btn = $("dutyPhotoUploadBtn"), pickBtn = $("dutyPhotoPickBtn"), result = $("dutyPhotoResult"), barWrap = $("dutyPhotoBarWrap"), bar = $("dutyPhotoBar");
+  dutyPhotoUploading = true; btn.disabled = true; pickBtn.disabled = true;
+  result.classList.add("hidden");
+  barWrap.classList.remove("hidden"); bar.style.width = "0%";
+  $("dutyPhotoName").textContent = "正在压缩照片…";
+  let blob;
+  try { blob = await compressDutyPhoto(dutyPhotoFile); }
+  catch (e) {
+    dutyPhotoUploading = false; btn.disabled = false; pickBtn.disabled = false;
+    barWrap.classList.add("hidden");
+    result.style.background = "#ffecec"; result.style.color = "#d92d20";
+    result.textContent = "上传失败：" + ((e && e.message) || "图片处理失败");
+    result.classList.remove("hidden");
+    $("dutyPhotoName").textContent = "请重新选择照片。";
+    return;
+  }
+  $("dutyPhotoName").textContent = "已压缩为 " + dutyFmtBytes(blob.size) + "（JPEG），正在上传…";
+  const baseName = String(dutyPhotoFile.name || "值日照片").replace(/\.[^.]+$/, "") || "值日照片";
+  let dataB64;
+  try { dataB64 = await blobToBase64(blob); }
+  catch (e) { dataB64 = ""; }
+  if (!dataB64) {
+    dutyPhotoUploading = false; btn.disabled = false; pickBtn.disabled = false;
+    barWrap.classList.add("hidden");
+    result.style.background = "#ffecec"; result.style.color = "#d92d20";
+    result.textContent = "上传失败：读取压缩后的照片失败，请重试";
+    result.classList.remove("hidden");
+    return;
+  }
+  const body = JSON.stringify({ name: baseName + ".jpg", data: dataB64 });
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", API_BASE + "api/duty/photo", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.setRequestHeader("X-ClassPilot-Token", token);
+  xhr.upload.onprogress = (ev) => {
+    if (!ev.lengthComputable) return;
+    const pct = Math.min(99, Math.round(ev.loaded * 100 / Math.max(1, ev.total)));
+    bar.style.width = pct + "%";
+    $("dutyPhotoName").textContent = "正在上传… " + pct + "%（" + dutyFmtBytes(ev.loaded) + " / " + dutyFmtBytes(ev.total) + "）";
+  };
+  function finishDutyPhotoUpload(data, overrideError) {
+    dutyPhotoUploading = false; btn.disabled = false; pickBtn.disabled = false;
+    if (!data) data = { ok: false, error: overrideError || "上传失败" };
+    if (data.ok) {
+      bar.style.width = "100%";
+      result.style.background = "#ecfdf3"; result.style.color = "#067647";
+      result.textContent = "✅ " + (data.message || "照片已上传到班级电脑留档") + "（" + dutyFmtBytes(data.size || 0) + "）";
+      result.classList.remove("hidden");
+      $("dutyPhotoName").textContent = "上传完成。可以继续选择下一张照片。";
+      dutyPhotoFile = null; btn.disabled = true;
+      const input = $("dutyPhotoInput"); if (input) input.value = "";
+    } else {
+      barWrap.classList.add("hidden");
+      if (xhr.status === 401) { logout(false); }
+      result.style.background = "#ffecec"; result.style.color = "#d92d20";
+      result.textContent = "上传失败：" + ((data.error || data.message) || "未知错误");
+      result.classList.remove("hidden");
+      $("dutyPhotoName").textContent = "照片仍保留，可再次点「上传留档」重试。";
+    }
+  }
+  xhr.onerror = () => finishDutyPhotoUpload(null, "网络连接失败，请检查 Wi-Fi 或稍后重试");
+  xhr.ontimeout = () => finishDutyPhotoUpload(null, "上传超时，请重试");
+  xhr.onload = () => {
+    let data = null;
+    try { data = JSON.parse(xhr.responseText || ""); } catch (e) { data = null; }
+    if (!data || typeof data !== "object") {
+      const summary = String(xhr.responseText || "").replace(/\s+/g, " ").trim().slice(0, 80);
+      data = { ok: false, error: xhr.status === 413 ? "照片过大，被中继或主端拒绝（HTTP 413），请换一张小一点的照片" : "HTTP " + xhr.status + (summary ? "：" + summary : "") };
+    }
+    finishDutyPhotoUpload(data);
+  };
+  xhr.timeout = 60000;
+  xhr.send(body);
+}
+
 async function act(action, payload = {}) {
   if (!token) return;
   unlockDecreeAudio();
@@ -569,8 +741,10 @@ function appendChatMessage(list, m) {
   li.style.display = "block";
   const head = document.createElement("div");
   head.className = "msg-head";
+  // v1.16：主端发出的消息带可选发件人显示名（senderName）；为空时保持旧显示“主端”。
+  const fromName = (m.direction === "out" && m.senderName) ? m.senderName : "主端";
   const arrow = m.direction === "out"
-    ? (m.toAll ? "主端 → 所有人" : "主端 → 我")
+    ? (m.toAll ? fromName + " → 所有人" : fromName + " → 我")
     : ("来自 " + (m.sender || "远端"));
   head.textContent = "[" + m.time + "] " + arrow;
   const body = document.createElement("div");
@@ -769,7 +943,7 @@ function playDecreeCue(m) {
   } catch (e) { }
   try {
     if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-      const n = new Notification("ClassPilot 传旨", { body: (m.sender || "老师") + "：" + (m.text || "发来一个文件") });
+      const n = new Notification("ClassPilot 传旨", { body: ((m.direction === "out" ? (m.senderName || "老师") : (m.sender || "老师"))) + "：" + (m.text || "发来一个文件") });
       n.onclick = () => { window.focus(); n.close(); };
     }
   } catch (e) { }
@@ -788,7 +962,8 @@ function showNextDecreeAlert() {
   if (!m) { chatAlertShowing = false; $("decreeOverlay").classList.add("hidden"); return; }
   chatAlertShowing = true;
   chatAlertMsg = m;
-  $("decreeSender").textContent = "来自 " + (m.sender || "老师") + " · " + (m.time || "");
+  // v1.16：主端消息优先显示发件人显示名 senderName（空则回退原显示）。
+  $("decreeSender").textContent = "来自 " + ((m.direction === "out" ? (m.senderName || m.sender || "老师") : (m.sender || "老师"))) + " · " + (m.time || "");
   $("decreeBody").textContent = m.text || "发来一个文件";
   const attach = $("decreeAttach");
   if (m.attachmentId) {

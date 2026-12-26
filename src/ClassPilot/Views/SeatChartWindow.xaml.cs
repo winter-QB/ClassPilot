@@ -373,19 +373,31 @@ public partial class SeatChartWindow : Window
         var centerLast = matrixCol - 1;
         var rightOffset = matrixCol;
         var totalCols = matrixCol + rightCount;
+        // v1.16：「讲台在纸张下方」= 整表旋转 180°（行、列同时镜像，与导出 SeatChartExporter 及用户示例 Sheet2 一致），
+        // 讲台与学生的相对位置不变，所有文字保持正向可读。
+        var flip = _cfg.PodiumAtBottom;
+        int MapRow(int normalRow) => SeatChartLogic.MapDisplayRow(normalRow, totalRows, flip);
+        int MapCol(int normalCol) => SeatChartLogic.MapDisplayCol(normalCol, totalCols, flip);
 
         SeatGrid.Children.Clear();
         SeatGrid.RowDefinitions.Clear();
         SeatGrid.ColumnDefinitions.Clear();
         for (var r = 0; r < totalRows; r++)
-            SeatGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(r < podiumRows ? 52 : 64) });
+            // 行高也随整表镜像：正常坐标系里讲台行 52、学生行 64；倒转后讲台行在底部仍保持 52。
+            SeatGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(MapRow(r) < podiumRows ? 52 : 64) });
+        // 列宽先在“讲台在上”的坐标系里按角色（护法列 78 / 过道 18 / 主座位 92）算好，倒转时随整列镜像。
+        var normalWidths = new double[totalCols];
         for (var c = 0; c < totalCols; c++)
         {
             var isGuardianCol = hasGuard && (c < leftOffset || c >= rightOffset);
             var isAisle = !matrixCols.Contains(c) && !isGuardianCol;
+            normalWidths[c] = isAisle ? 18 : (isGuardianCol ? 78 : 92);
+        }
+        for (var c = 0; c < totalCols; c++)
+        {
             SeatGrid.ColumnDefinitions.Add(new ColumnDefinition
             {
-                Width = new GridLength(isAisle ? 18 : (isGuardianCol ? 78 : 92))
+                Width = new GridLength(normalWidths[MapCol(c)])
             });
         }
 
@@ -403,29 +415,30 @@ public partial class SeatChartWindow : Window
             Margin = new Thickness(4, 4, 4, 4),
             Child = podiumText
         };
-        var podiumStartRow = _cfg.PodiumAtBottom ? bodyRows : 0;
-        Grid.SetRow(podiumBorder, podiumStartRow);
+        // 讲台块：正常坐标系行 [0, podiumRows-1] → 映射后最上面一行是 MapRow(podiumRows-1)，占据 [bodyRows, totalRows-1]；
+        // 列范围 centerFirst..centerLast 映射为 MapCol(centerLast)..MapCol(centerFirst)（倒转时左右两端互换）。
+        Grid.SetRow(podiumBorder, MapRow(podiumRows - 1));
         Grid.SetRowSpan(podiumBorder, podiumRows);
-        Grid.SetColumn(podiumBorder, centerFirst);
+        Grid.SetColumn(podiumBorder, Math.Min(MapCol(centerFirst), MapCol(centerLast)));
         Grid.SetColumnSpan(podiumBorder, Math.Max(1, centerLast - centerFirst + 1));
         SeatGrid.Children.Add(podiumBorder);
 
-        // Guardian seats.
+        // Guardian seats（护法位随整表旋转：讲台在下时原右护法列镜到纸张左侧、原左护法列镜到右侧，槽位行同步镜像）。
         for (var s = 0; s < maxGuard; s++)
         {
-            var row = _cfg.PodiumAtBottom ? bodyRows + s : s;
-            if (s < leftCount) AddSeatBorder(row, s, $"guard:left:{s}", SeatName(SeatChartLogic.FindGuardian(_cfg, "left", s)), true);
-            if (s < rightCount) AddSeatBorder(row, rightOffset + s, $"guard:right:{s}", SeatName(SeatChartLogic.FindGuardian(_cfg, "right", s)), true);
+            var row = MapRow(s);
+            if (s < leftCount) AddSeatBorder(row, MapCol(s), $"guard:left:{s}", SeatName(SeatChartLogic.FindGuardian(_cfg, "left", s)), true);
+            if (s < rightCount) AddSeatBorder(row, MapCol(rightOffset + s), $"guard:right:{s}", SeatName(SeatChartLogic.FindGuardian(_cfg, "right", s)), true);
         }
 
-        // Main seats.
+        // Main seats：正常坐标系里第 row 排（0=靠讲台）在第 podiumRows+row 行；倒转后整表旋转 180°，列也镜像。
         for (var row = 0; row < bodyRows; row++)
         {
-            var gridRow = _cfg.PodiumAtBottom ? bodyRows - 1 - row : podiumRows + row;
+            var gridRow = MapRow(podiumRows + row);
             for (var col = 0; col < cols.Count; col++)
             {
                 var seat = SeatChartLogic.FindSeat(_cfg, col, row);
-                AddSeatBorder(gridRow, matrixCols[col], $"main:{col}:{row}", SeatName(seat), false);
+                AddSeatBorder(gridRow, MapCol(matrixCols[col]), $"main:{col}:{row}", SeatName(seat), false);
             }
         }
 
@@ -448,8 +461,7 @@ public partial class SeatChartWindow : Window
             TextAlignment = TextAlignment.Center,
             MaxWidth = 82
         };
-        if (_cfg.PodiumAtBottom && !string.IsNullOrWhiteSpace(text))
-            tb.LayoutTransform = new RotateTransform(180);
+        // v1.16：倒转时不再旋转文字（原来这里的 RotateTransform(180) 会让姓名倒过来），只改变座位排列。
         var border = new Border
         {
             Tag = tag,

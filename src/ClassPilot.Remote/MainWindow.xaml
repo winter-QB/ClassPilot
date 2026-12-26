@@ -25,7 +25,7 @@
                     <TextBox x:Name="CodeBox" Width="110" FontSize="13" Padding="6,4"
                              ToolTip="永久密钥输入一次后保存在本机，主端重启/令牌过期会自动重连；一次性配对码只对本次有效" />
                     <Button x:Name="ConnectButton" Content="连接并保持在线" Margin="10,0,0,0" Padding="16,5"
-                            Background="#317FFF" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Click="OnConnectClick" />
+                            Style="{StaticResource BlueButton}" Background="#317FFF" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Click="OnConnectClick" />
                     <TextBlock x:Name="StatusText" Foreground="#DDE9FF" VerticalAlignment="Center" Margin="12,0,0,0"
                                Text="未连接" TextWrapping="Wrap" />
                 </WrapPanel>
@@ -34,12 +34,12 @@
                               VerticalAlignment="Center" IsChecked="True" Click="OnVoiceAlertClick" />
                     <CheckBox x:Name="AutoStartCheck" Content="开机自启动（托盘待命）" Foreground="White"
                               VerticalAlignment="Center" Margin="16,0,0,0" IsChecked="True" Click="OnAutoStartClick" />
-                    <Button Content="抽签" Tag="pick" Margin="16,3,0,3" Padding="10,3" Click="OnActionClick" />
-                    <Button Content="开始倒计时" Tag="timer.start" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
-                    <Button Content="停止计时" Tag="timer.cancel" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
-                    <Button Content="显示/隐藏宠物" Tag="togglePet" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
-                    <Button Content="显示/隐藏课表" Tag="toggleTable" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
-                    <Button Content="更多功能：课表/传旨/永久授权…" Margin="6,3,0,3" Padding="10,3" Click="OnMoreClick" />
+                    <Button Content="抽签" Tag="pick" Style="{StaticResource BlueButton}" Margin="16,3,0,3" Padding="10,3" Click="OnActionClick" />
+                    <Button Content="开始倒计时" Tag="timer.start" Style="{StaticResource BlueButton}" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
+                    <Button Content="停止计时" Tag="timer.cancel" Style="{StaticResource BlueButton}" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
+                    <Button Content="显示/隐藏宠物" Tag="togglePet" Style="{StaticResource BlueButton}" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
+                    <Button Content="显示/隐藏课表" Tag="toggleTable" Style="{StaticResource BlueButton}" Margin="6,3,0,3" Padding="10,3" Click="OnActionClick" />
+                    <Button Content="更多功能：课表/传旨/永久授权…" Style="{StaticResource BlueButton}" Margin="6,3,0,3" Padding="10,3" Click="OnMoreClick" />
                 </WrapPanel>
             </StackPanel>
         </Border>
@@ -71,7 +71,7 @@
             <TextBox x:Name="InputBox" Grid.Column="0" FontSize="14" Padding="8,6" MinHeight="42"
                      AcceptsReturn="True" TextWrapping="Wrap" ToolTip="输入消息，Enter 发送（Shift+Enter 换行）" PreviewKeyDown="OnInputKeyDown" />
             <Button x:Name="SendButton" Grid.Column="1" Content="发送" Margin="8,0,0,0" Padding="20,6"
-                    Background="#317FFF" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Click="OnSendClick" />
+                    Style="{StaticResource BlueButton}" Background="#317FFF" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Click="OnSendClick" />
             <Button x:Name="AttachButton" Grid.Column="2" Content="发送文件/图片/视频/压缩包…" Margin="8,0,0,0" Padding="12,6"
                     Click="OnAttachClick" />
             <Button x:Name="FolderButton" Grid.Column="3" Content="发送文件夹…" Margin="8,0,0,0" Padding="12,6" Click="OnFolderClick" />

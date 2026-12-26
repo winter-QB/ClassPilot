@@ -64,7 +64,7 @@
         <StackPanel Grid.Row="0">
             <TextBlock Text="导入花名册" FontFamily="{StaticResource Font.Bold}" FontWeight="Bold"
                        FontSize="22" Foreground="#1F2329" />
-            <TextBlock Text="支持 .xlsx / .xlsm / .csv / .tsv / .txt，自动识别表头与姓名、学号、成绩列。旧版 .xls 请先另存为 .xlsx。"
+            <TextBlock Text="支持 .xlsx / .xlsm / .csv / .tsv / .txt，自动识别表头与姓名、学号、成绩、生日列（生日表头：生日 / 出生日期 / 出生年月日 / birthday 等）。旧版 .xls 请先另存为 .xlsx。"
                        FontSize="12" Foreground="#8A93A3" Margin="0,5,0,0" TextWrapping="Wrap" />
         </StackPanel>
 
@@ -127,6 +127,18 @@
                     <StackPanel Grid.Column="4">
                         <TextBlock Text="成绩列（可选）" FontSize="11" Foreground="#8A93A3" Margin="2,0,0,4" />
                         <ComboBox x:Name="ScoreColumnCombo" FontSize="13" SelectionChanged="OnColumnMappingChanged" />
+                    </StackPanel>
+                </Grid>
+
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="生日列（可选，自动识别 生日 / 出生日期 / 出生年月日 / birthday 等）" FontSize="11" Foreground="#8A93A3" Margin="2,0,0,4" />
+                        <ComboBox x:Name="BirthdayColumnCombo" FontSize="13" SelectionChanged="OnColumnMappingChanged" />
                     </StackPanel>
                 </Grid>
 

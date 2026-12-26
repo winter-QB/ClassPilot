@@ -21,6 +21,8 @@ public partial class MainWindow : Window
         public string Direction { get; set; } = "";
         public string Sender { get; set; } = "";
         public string SenderId { get; set; } = "";
+        /// <summary>v1.16：主端发件人显示名（旧主端没有该字段时为空，回退显示“主端”）。</summary>
+        public string SenderName { get; set; } = "";
         public string Text { get; set; } = "";
         public string Time { get; set; } = "";
         public string AttachmentId { get; set; } = "";
@@ -29,8 +31,9 @@ public partial class MainWindow : Window
         public bool ToAll { get; set; }
         public override string ToString()
         {
+            var fromName = string.IsNullOrWhiteSpace(SenderName) ? "主端" : SenderName;
             var arrow = Direction == "out"
-                ? (ToAll ? "主端 → 所有人" : "主端 → 我")
+                ? (ToAll ? fromName + " → 所有人" : fromName + " → 我")
                 : "来自 " + (string.IsNullOrWhiteSpace(Sender) ? "学生" : Sender);
             var attachment = string.IsNullOrEmpty(AttachmentId)
                 ? ""
@@ -558,6 +561,7 @@ public partial class MainWindow : Window
                 Direction = m.GetProperty("direction").GetString() ?? "",
                 Sender = m.GetProperty("sender").GetString() ?? "",
                 SenderId = m.TryGetProperty("senderId", out var sid) ? sid.GetString() ?? "" : "",
+                SenderName = m.TryGetProperty("senderName", out var sn) && sn.ValueKind == JsonValueKind.String ? sn.GetString() ?? "" : "",
                 Text = m.GetProperty("text").GetString() ?? "",
                 Time = m.GetProperty("time").GetString() ?? "",
                 AttachmentId = m.GetProperty("attachmentId").GetString() ?? "",
@@ -601,7 +605,9 @@ public partial class MainWindow : Window
         if (_alertShowing || _alertQueue.Count == 0) return;
         _alertShowing = true;
         var msg = _alertQueue.Dequeue();
-        var window = new AlertWindow(msg.Sender, msg.Text, _voiceAlert, msg.AttachmentId, msg.AttachmentName, msg.AttachmentSize,
+        // v1.16：主端发来的传旨若带发件人显示名，全屏提醒/朗读显示发件人而不是笼统的“主端”。
+        var alertSender = msg.Direction == "out" && !string.IsNullOrWhiteSpace(msg.SenderName) ? msg.SenderName : msg.Sender;
+        var window = new AlertWindow(alertSender, msg.Text, _voiceAlert, msg.AttachmentId, msg.AttachmentName, msg.AttachmentSize,
             string.IsNullOrEmpty(msg.AttachmentId) ? null : () => SaveAttachmentAsync(msg));
         window.Closed += (_, _) =>
         {

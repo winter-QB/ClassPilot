@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Remote;
 using Microsoft.Win32;
 
@@ -30,7 +31,7 @@ public partial class RemoteMessagesWindow : Window
         _timer.Tick += (_, _) => RefreshAll();
         Loaded += (_, _) => { RefreshAll(); _timer.Start(); };
         Closed += (_, _) => _timer.Stop();
-        MessageList.SelectionChanged += (_, _) => UpdateReceiveButton();
+        MessageList.SelectionChanged += (_, _) => { UpdateReceiveButton(); UpdatePendingReviewBar(); };
     }
 
     private void UpdateReceiveButton()
@@ -45,7 +46,66 @@ public partial class RemoteMessagesWindow : Window
     private void RefreshAll()
     {
         RefreshRecipients();
+        RefreshTemplateQuickBox();
         RefreshMessages();
+    }
+
+    // ---- v1.16：消息模板快捷插入 / 定时传旨入口 ----
+
+    private string _templateSignature = "";
+
+    /// <summary>刷新发送框旁的模板下拉框（模板在定时传旨窗口增删改后 800ms 内自动反映）。</summary>
+    private void RefreshTemplateQuickBox()
+    {
+        if (TemplateQuickBox is null) return;
+        try
+        {
+            var svc = AppServices.IsInitialized ? AppServices.Current.ScheduledDecrees : null;
+            var templates = svc?.Templates ?? (IReadOnlyList<DecreeTemplate>)Array.Empty<DecreeTemplate>();
+            var signature = string.Join("\u001f", templates.Select(t => t.Id + "=" + t.Title + "=" + t.Content));
+            if (signature == _templateSignature) return;
+            _templateSignature = signature;
+            var previous = (TemplateQuickBox.SelectedItem as DecreeTemplate)?.Id;
+            TemplateQuickBox.ItemsSource = templates;
+            if (previous is not null) TemplateQuickBox.SelectedItem = templates.FirstOrDefault(t => t.Id == previous);
+            if (TemplateQuickBox.SelectedItem is null && templates.Count > 0) TemplateQuickBox.SelectedIndex = 0;
+            InsertTemplateButton.IsEnabled = templates.Count > 0;
+        }
+        catch (Exception ex) { Log.Error("刷新消息模板快捷下拉框失败", ex); }
+    }
+
+    private void OnOpenScheduledClick(object sender, RoutedEventArgs e)
+    {
+        try { AppServices.Current.ShowScheduledDecreeWindow(); }
+        catch (Exception ex)
+        {
+            Log.Error("打开定时传旨窗口失败", ex);
+            MessageBox.Show(this, "打开定时传旨窗口失败：" + ex.Message, "远端消息");
+        }
+    }
+
+    private void OnInsertTemplateClick(object sender, RoutedEventArgs e)
+    {
+        if (TemplateQuickBox.SelectedItem is not DecreeTemplate template)
+        {
+            MessageBox.Show(this, "还没有可用的消息模板。点击「管理模板 / 定时传旨…」新建一条吧。", "消息模板");
+            return;
+        }
+        try
+        {
+            var svc = AppServices.Current.ScheduledDecrees;
+            var rendered = svc is not null ? svc.RenderText(template.Content) : template.Content;
+            var current = InputBox.Text ?? "";
+            if (current.Length > 0 && !current.EndsWith('\n')) current += "\n";
+            InputBox.Text = current + rendered;
+            InputBox.CaretIndex = InputBox.Text.Length;
+            InputBox.Focus();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("插入消息模板失败", ex);
+            MessageBox.Show(this, "插入模板失败：" + ex.Message, "消息模板");
+        }
     }
 
     private void RefreshRecipients()
@@ -158,9 +218,17 @@ public partial class RemoteMessagesWindow : Window
         {
             _lastId = Math.Max(_lastId, m.Id);
             var attach = string.IsNullOrEmpty(m.AttachmentId) ? "" : $"\n📎 {m.AttachmentName}（{m.AttachmentSize / 1024.0:0.0} KB）";
-            var head = m.Direction == "out"
-                ? $"[{m.Time:HH:mm:ss}] 主端 → {TargetLabel(m)}"
-                : $"[{m.Time:HH:mm:ss}] {m.Sender} · 远端 → 主端";
+            string head;
+            if (m.Direction == "out")
+                head = $"[{m.Time:HH:mm:ss}] {SenderLabel(m)} → {TargetLabel(m)}";
+            else if (string.Equals(m.Source, RemoteMessageStore.SourceClassSite, StringComparison.Ordinal))
+            {
+                // v1.16 安全加固 H2：小站传旨的审核状态显著标记（待审核不会弹全屏；忽略的不提醒；通过的长期保留）
+                var state = m.PendingReview ? "⏳ 小站传旨 · 待审核" : m.Ignored ? "🚫 小站传旨 · 已忽略" : "✅ 小站传旨 · 已通过";
+                head = $"[{m.Time:HH:mm:ss}] {state}｜{m.Sender} → {SiteRecipientLabel(m)}";
+            }
+            else
+                head = $"[{m.Time:HH:mm:ss}] {m.Sender} · 远端 → 主端";
             MessageList.Items.Add(new TextBlock
             {
                 Text = head + "\n" + m.Text + attach,
@@ -172,9 +240,127 @@ public partial class RemoteMessagesWindow : Window
         // v1.15（R16）：与网页端一致——主端窗口也把本地列表裁剪到 HistoryLimit（从头部移除最早的项）。
         // 服务端裁剪后主端刷新只取新消息；重开窗口时 _lastId=0，GetAfter 按每批 200 条分批补齐到最新。
         var limit = store.HistoryLimit;
-        while (MessageList.Items.Count > limit) MessageList.Items.RemoveAt(0);
+        while (MessageList.Items.Count > limit)
+        {
+            // v1.16：审核通过的小站传旨长期保留，不在窗口列表里被顶掉；其余消息仍按原规则从最早的开始移除。
+            var removed = false;
+            for (var i = 0; i < MessageList.Items.Count; i++)
+            {
+                if (MessageList.Items[i] is TextBlock tb && tb.Tag is RemoteMessage rm && RemoteMessageStore.IsPinnedForRetention(rm)) continue;
+                MessageList.Items.RemoveAt(i);
+                removed = true;
+                break;
+            }
+            if (!removed) break;
+        }
         if (list.Count > 0 && MessageList.Items.Count > 0) MessageList.ScrollIntoView(MessageList.Items[^1]);
         UpdateReceiveButton();
+        UpdatePendingReviewBar();
+    }
+
+    // ================= v1.16 安全加固 H2：小站传旨待审核（通过并全屏传旨 / 忽略） =================
+
+    private static string SiteRecipientLabel(RemoteMessage m)
+        => m.Recipients is { Count: > 0 } ? string.Join("、", m.Recipients) : "未注明";
+
+    private static string SitePreview(RemoteMessage m)
+    {
+        var text = (m.Text ?? "").Replace("\r\n", "\n").Trim();
+        var index = text.IndexOf('\n');
+        var body = index >= 0 ? text[(index + 1)..].Trim() : text;
+        body = body.Replace("\n", " ");
+        return body.Length > 42 ? body[..42] + "…" : body;
+    }
+
+    /// <summary>当前选中的待审核消息；没有选中待审核消息时取最早一条待审核。</summary>
+    private RemoteMessage? SelectedPendingMessage(RemoteMessageStore store)
+    {
+        var pending = store.GetPendingReview();
+        if (pending.Count == 0) return null;
+        var selected = (MessageList.SelectedItem as TextBlock)?.Tag as RemoteMessage;
+        if (selected is not null)
+        {
+            var match = pending.FirstOrDefault(p => p.Id == selected.Id);
+            if (match is not null) return match;
+        }
+        return pending[0];
+    }
+
+    /// <summary>刷新“待审核小站传旨”条：有待审核消息时显示，提示当前选中的审核对象与操作说明。</summary>
+    private void UpdatePendingReviewBar()
+    {
+        if (PendingReviewBar is null || PendingReviewHint is null || ApprovePendingButton is null || IgnorePendingButton is null) return;
+        var store = Store;
+        var pending = store?.GetPendingReview() ?? (IReadOnlyList<RemoteMessage>)Array.Empty<RemoteMessage>();
+        if (pending.Count == 0 || store is null)
+        {
+            PendingReviewBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        PendingReviewBar.Visibility = Visibility.Visible;
+        var target = SelectedPendingMessage(store);
+        if (target is null) return;
+        var index = 0;
+        for (var i = 0; i < pending.Count; i++) { if (pending[i].Id == target.Id) { index = i; break; } }
+        var position = pending.Count > 1 ? $"（选中第 {index + 1} 条 / 共 {pending.Count} 条待审核）" : "";
+        PendingReviewHint.Text = $"⏳ 待审核小站传旨 {pending.Count} 条：{target.Sender} 致 {SiteRecipientLabel(target)} —— {SitePreview(target)} {position}\n" +
+                                 "待审核消息不会弹出全屏、不响铃、不朗读。选中的这条请点右侧「通过并全屏传旨」或「忽略」。";
+        ApprovePendingButton.IsEnabled = true;
+        IgnorePendingButton.IsEnabled = true;
+    }
+
+    private RemoteMessage? PickPendingForAction()
+    {
+        var store = Store;
+        if (store is null)
+        {
+            MessageBox.Show(this, "手机遥控服务尚未启动。", "小站传旨待审核");
+            return null;
+        }
+        var target = SelectedPendingMessage(store);
+        if (target is null) MessageBox.Show(this, "当前没有待审核的小站传旨。", "小站传旨待审核");
+        return target;
+    }
+
+    private void ReloadMessageList()
+    {
+        _lastId = 0;
+        MessageList.Items.Clear();
+        RefreshMessages();
+    }
+
+    private void OnApprovePendingClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var target = PickPendingForAction();
+            if (target is null) return;
+            var ok = AppServices.Current.ApprovePendingDecree(target.Id);
+            ReloadMessageList();
+            if (!ok) MessageBox.Show(this, "这条小站传旨已被处理或已不存在。", "小站传旨待审核");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("通过小站传旨失败", ex);
+            MessageBox.Show(this, "通过小站传旨失败：" + ex.Message, "小站传旨待审核");
+        }
+    }
+
+    private void OnIgnorePendingClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var target = PickPendingForAction();
+            if (target is null) return;
+            var ok = AppServices.Current.IgnorePendingDecree(target.Id);
+            ReloadMessageList();
+            if (!ok) MessageBox.Show(this, "这条小站传旨已被处理或已不存在。", "小站传旨待审核");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("忽略小站传旨失败", ex);
+            MessageBox.Show(this, "忽略小站传旨失败：" + ex.Message, "小站传旨待审核");
+        }
     }
 
     private void OnReceiveAttachmentClick(object sender, RoutedEventArgs e)
@@ -211,6 +397,10 @@ public partial class RemoteMessagesWindow : Window
             MessageBox.Show(this, "接收失败：" + ex.Message, "确认接收附件", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
+    /// <summary>v1.16：主端发出消息的发件人显示名；为空时保持旧显示“主端”。</summary>
+    private static string SenderLabel(RemoteMessage m)
+        => string.IsNullOrWhiteSpace(m.SenderName) ? "主端" : m.SenderName.Trim();
 
     private static string TargetLabel(RemoteMessage m)
     {

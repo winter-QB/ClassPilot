@@ -160,6 +160,24 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 本学期值日统计（v1.16，蓝底白字） -->
+                    <Border x:Name="DutyStatsCard" Style="{StaticResource DashCard}" Background="{StaticResource Brush.Brand}" BorderThickness="0">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock Text="本学期值日统计" FontFamily="{StaticResource Font.Medium}" FontWeight="SemiBold"
+                                           FontSize="13" Foreground="White" />
+                                <TextBlock x:Name="DutyStatsRangeText" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" FontFamily="{StaticResource Font.Regular}" FontSize="11.5"
+                                           Foreground="White" />
+                            </DockPanel>
+                            <TextBlock x:Name="DutyStatsEmptyText" Text="" FontFamily="{StaticResource Font.Regular}" FontSize="12.5"
+                                       Foreground="White" Margin="0,2,0,4" TextWrapping="Wrap" />
+                            <StackPanel x:Name="DutyStatsPanel" />
+                            <TextBlock x:Name="DutyStatsNoteText" Text="" FontFamily="{StaticResource Font.Regular}" FontSize="11"
+                                       Foreground="White" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="17" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- 今日课表 -->
                     <Border Style="{StaticResource DashCard}">
                         <StackPanel>

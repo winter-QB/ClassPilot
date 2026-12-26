@@ -1,6 +1,7 @@
 using System.Globalization;
 using ClassPilot.Core.Abstractions;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.IO;
 using ClassPilot.Core.Models;
@@ -158,7 +159,8 @@ public sealed class RosterService : IRosterService
                 Id = (student.Id ?? "").Trim(),
                 Name = (student.Name ?? "").Trim(),
                 Score = student.Score,
-                Note = string.IsNullOrWhiteSpace(student.Note) ? null : student.Note.Trim()
+                Note = string.IsNullOrWhiteSpace(student.Note) ? null : student.Note.Trim(),
+                Birthday = BirthdayParser.NormalizeToStored(student.Birthday)
             };
             if (!seen.Add(clean.Key)) continue; // 同一次录入里重复的学号/姓名只保留一条
             list.Add(clean);
@@ -325,6 +327,7 @@ public sealed class RosterService : IRosterService
             SuggestedIdColumn = analysis.IdColumn,
             SuggestedNameColumn = analysis.NameColumn,
             SuggestedScoreColumn = analysis.ScoreColumn,
+            SuggestedBirthdayColumn = analysis.BirthdayColumn,
             Warning = warnings.Count > 0 ? string.Join("；", warnings) : null
         };
     }
@@ -354,6 +357,7 @@ public sealed class RosterService : IRosterService
         var duplicateNameRows = 0;
         var sameNameRows = 0;
         var noIdRows = 0;
+        var invalidBirthdayRows = 0;
         for (var r = startRow; r < sheet.RowCount; r++)
         {
             var row = sheet.Rows[r];
@@ -385,11 +389,16 @@ public sealed class RosterService : IRosterService
             if (id.Length == 0 && options.IdColumn is not null) noIdRows++;
             if (name.Length > 0) keptNames.Add(name);
 
+            var birthdayRaw = ReadCell(row, options.BirthdayColumn);
+            var birthday = BirthdayParser.NormalizeToStored(birthdayRaw);
+            if (birthday is null && birthdayRaw.Length > 0) invalidBirthdayRows++;
+
             students.Add(new Student
             {
                 Id = id,
                 Name = name,
-                Score = ParseScore(ReadCell(row, options.ScoreColumn))
+                Score = ParseScore(ReadCell(row, options.ScoreColumn)),
+                Birthday = birthday
             });
         }
 
@@ -402,6 +411,7 @@ public sealed class RosterService : IRosterService
         if (duplicateNameRows > 0) warnings.Add($"跳过 {duplicateNameRows} 行同名且无学号的学生（保留先出现的一行）");
         if (sameNameRows > 0) warnings.Add($"发现 {sameNameRows} 行与前面学生同名但学号不同，均已保留（请确认不是重复人员）");
         if (noIdRows > 0) warnings.Add($"{noIdRows} 名学生缺少学号（仅按姓名导入）");
+        if (invalidBirthdayRows > 0) warnings.Add($"{invalidBirthdayRows} 行生日格式无法识别（已留空，可在花名册里补填）");
         LastImportWarnings = warnings;
         foreach (var warning in warnings) Log.Warn("花名册导入提示：" + warning);
 
@@ -563,6 +573,8 @@ public sealed class RosterService : IRosterService
             if (student is null) continue;
             student.Id = (student.Id ?? "").Trim();
             student.Name = (student.Name ?? "").Trim();
+            // v1.16：生日统一归一化（"MM-dd" 或 "yyyy-MM-dd"；无法识别/为空则置空，不影响旧数据）
+            student.Birthday = BirthdayParser.NormalizeToStored(student.Birthday);
             if (!student.IsValid) continue;
             if (!seen.Add(student.Key)) continue;
             cleaned.Add(student);

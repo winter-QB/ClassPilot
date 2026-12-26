@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using ClassPilot.Controls.Toolbar;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Duty;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 
@@ -102,6 +103,7 @@ public partial class DashboardWindow : Window
         UpdateGrowthStats();
         UpdateCountdownCard();
         UpdateDutyCard();
+        UpdateDutyStats();
     }
 
     private void UpdateClock()
@@ -520,6 +522,125 @@ public partial class DashboardWindow : Window
         {
             Log.Error("仪表盘刷新本周轮值失败", ex);
         }
+    }
+
+    // =========================================================================
+    // 本学期值日统计（v1.16，蓝底白字）
+    // =========================================================================
+
+    private void UpdateDutyStats()
+    {
+        if (!AppServices.IsInitialized) return;
+        try
+        {
+            var duty = (DutyService)AppServices.Current.Duty;
+            var stats = duty.GetSemesterDutyStats();
+            DutyStatsPanel.Children.Clear();
+            DutyStatsRangeText.Text = stats.HasRange ? $"{stats.From:MM-dd} ~ {stats.To:MM-dd}" : "";
+
+            if (stats.Students.Count == 0)
+            {
+                DutyStatsEmptyText.Visibility = Visibility.Visible;
+                DutyStatsEmptyText.Text = string.IsNullOrWhiteSpace(stats.Note) ? "还没有激活的花名册，无法统计值日次数。" : stats.Note;
+                DutyStatsNoteText.Text = "";
+                return;
+            }
+
+            var ordered = stats.Students
+                .OrderByDescending(s => s.CompletedCount)
+                .ThenByDescending(s => s.SubstituteCount)
+                .ThenByDescending(s => s.ScheduledCount)
+                .ToList();
+            var hasAny = ordered.Any(s => s.ScheduledCount > 0 || s.CompletedCount > 0 || s.SubstituteCount > 0 || s.AbsentCount > 0 || s.RepaidCount > 0);
+            DutyStatsEmptyText.Visibility = hasAny && stats.HasRange ? Visibility.Collapsed : Visibility.Visible;
+            DutyStatsEmptyText.Text = stats.HasRange
+                ? "本学期还没有值日排班、完成或替值记录。"
+                : (string.IsNullOrWhiteSpace(stats.Note) ? "暂无法统计。" : stats.Note);
+
+            var totalCompleted = ordered.Sum(s => s.CompletedCount);
+            var totalScheduled = ordered.Sum(s => s.ScheduledCount);
+            var totalSub = ordered.Sum(s => s.SubstituteCount);
+            var totalAbsent = ordered.Sum(s => s.AbsentCount);
+            var totalRepaid = ordered.Sum(s => s.RepaidCount);
+            DutyStatsPanel.Children.Add(new TextBlock
+            {
+                Text = $"完成 {totalCompleted} 人次 · 已排班 {totalScheduled} 人次 · 替值 {totalSub} 次 · 缺值 {totalAbsent} 次 · 已还值 {totalRepaid} 次",
+                FontFamily = FontRes("Font.Medium", "Segoe UI"),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+
+            // 表头
+            var header = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            AddDutyStatColumns(header);
+            AddDutyStatCell(header, "#", 0, bold: true, right: false);
+            AddDutyStatCell(header, "姓名", 1, bold: true, right: false);
+            AddDutyStatCell(header, "完成", 2, bold: true, right: true);
+            AddDutyStatCell(header, "已排班", 3, bold: true, right: true);
+            AddDutyStatCell(header, "替值 / 缺值 / 还值", 4, bold: true, right: true);
+            DutyStatsPanel.Children.Add(header);
+            DutyStatsPanel.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(0, 0, 0, 2) });
+
+            var listPanel = new StackPanel();
+            var rank = 0;
+            foreach (var s in ordered)
+            {
+                rank++;
+                var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                AddDutyStatColumns(row);
+                AddDutyStatCell(row, rank.ToString(), 0, right: false);
+                AddDutyStatCell(row, s.StudentName, 1, right: false);
+                AddDutyStatCell(row, s.CompletedCount.ToString(), 2, bold: true, right: true);
+                AddDutyStatCell(row, s.ScheduledCount.ToString(), 3, right: true);
+                AddDutyStatCell(row, $"{s.SubstituteCount} / {s.AbsentCount} / {s.RepaidCount}", 4, right: true);
+                listPanel.Children.Add(row);
+            }
+            DutyStatsPanel.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 280,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = listPanel
+            });
+
+            DutyStatsNoteText.Text = "口径：" + stats.Note +
+                " 已排班 = 被排到的周数（值日制为天数）。" +
+                (stats.HasRange ? $" 统计区间 {stats.From:yyyy-MM-dd} ~ {stats.To:yyyy-MM-dd}，按当前激活花名册「{stats.RosterName}」。" : "");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("仪表盘刷新本学期值日统计失败", ex);
+        }
+    }
+
+    private static void AddDutyStatColumns(Grid row)
+    {
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+    }
+
+    /// <summary>值日统计表格单元：蓝底白字（不论表头还是数据行一律白色）。</summary>
+    private void AddDutyStatCell(Grid row, string text, int column, bool bold = false, bool right = true)
+    {
+        var block = new TextBlock
+        {
+            Text = text,
+            FontFamily = FontRes(bold ? "Font.Medium" : "Font.Regular", "Segoe UI"),
+            FontSize = 12,
+            FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = Brushes.White,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(block, column);
+        row.Children.Add(block);
     }
 
     private void UpdateCountdownCard()

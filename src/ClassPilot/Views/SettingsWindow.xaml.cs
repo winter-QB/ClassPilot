@@ -230,6 +230,9 @@ public partial class SettingsWindow : Window
         "timer" or "audio" => "timer",
         "preview" or "notice" => "preview",
         "backup" or "restore" or "backup-restore" => "backup",
+        "celebrations" or "birthday" or "anniversary" or "awards" or "生日与纪念日" or "生日" or "纪念日" or "学期奖状" => "celebrations",
+        "bigscreen" or "big-screen" or "board" or "大屏" or "大屏模式" or "教室大屏" or "仪表盘" => "bigscreen",
+        "classsite" or "class-site" or "site" or "班级小站" or "小站" or "离线小站" => "classsite",
         "support" or "donate" or "捐赠" or "支持" => "support",
         _ => "general"
     };
@@ -260,6 +263,9 @@ public partial class SettingsWindow : Window
         "timer" => BuildTimerSection(),
         "preview" => BuildPreviewSection(),
         "backup" => BuildBackupSection(),
+        "celebrations" => BuildCelebrationsSection(),
+        "bigscreen" => BuildBigScreenSection(),
+        "classsite" => BuildClassSiteSection(),
         "support" => BuildSupportSection(),
         _ => BuildGeneralSection()
     };

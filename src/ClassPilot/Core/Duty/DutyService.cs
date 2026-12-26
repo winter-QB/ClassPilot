@@ -205,6 +205,526 @@ public sealed class DutyService : IDutyService
         RaiseChanged();
     }
 
+    // =========================================================================
+    // v1.16 值日 2.0：永久轮换 / 值日清单 / 缺值替值还值 / 学期统计
+    // =========================================================================
+
+    /// <summary>
+    /// v1.16 永久轮换：把 <paramref name="cycleDate"/> 所在的当前周期（值周制 = 所在周；值日制 = 当天）
+    /// 设为 <paramref name="groupId"/>，并永久以此为新基准 —— 下一个周期（下周 / 明天）从所选组的下一组继续，
+    /// 再下一个周期继续下一组，依此循环。
+    /// 与 <see cref="SetWeekOverride"/>（临时换组，只改当前周期，原基准不变）互相独立：
+    /// • 本次周期若之前设过“临时换组（指定组）”，会被移除，让新基准在本周期直接生效；
+    /// • 暂停记录保留（暂停仍占一个周期，下一周期 = 所选组的下一组）；
+    /// • 其他周期已有的临时覆盖/暂停、打卡历史、清单勾选都不受影响。
+    /// </summary>
+    public void SetPermanentRotation(DateOnly cycleDate, string groupId)
+    {
+        var gid = (groupId ?? "").Trim();
+        if (gid.Length == 0) throw new ArgumentException("请选择要从哪一组开始轮换。", nameof(groupId));
+
+        lock (_gate)
+        {
+            if (!_config.Groups.Any(g => string.Equals(g.Id, gid, StringComparison.Ordinal)))
+                throw new InvalidOperationException("找不到要指定的小组，请刷新后重试。");
+            var order = EffectiveOrder(_config);
+            if (!order.Contains(gid, StringComparer.Ordinal))
+                throw new InvalidOperationException("该小组不在轮换顺序中，请检查分组顺序。");
+
+            var key = _config.Mode == DutyMode.Weekly ? ToMonday(cycleDate) : cycleDate;
+            _config.RotationBaseMonday = key;
+            _config.RotationBaseGroupId = gid;
+            _config.RotationBaseSetAt = _now();
+
+            // 本周期若只是“临时换组（指定组）”，移除它，让永久基准在本周期直接生效；暂停记录保留。
+            var sameCycle = _config.WeekOverrides.FirstOrDefault(w => w.WeekMonday == key);
+            if (sameCycle is not null && !sameCycle.Paused) _config.WeekOverrides.Remove(sameCycle);
+
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+    }
+
+    /// <summary>v1.16 清除永久轮换基准，恢复为按开学第一周（AnchorMonday）从 Order 第一组开始轮换。已有的临时覆盖/暂停保留。</summary>
+    public void ClearPermanentRotation()
+    {
+        lock (_gate)
+        {
+            if (_config.RotationBaseMonday is null && _config.RotationBaseGroupId is null) return;
+            _config.RotationBaseMonday = null;
+            _config.RotationBaseGroupId = null;
+            _config.RotationBaseSetAt = null;
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+    }
+
+    /// <summary>v1.16 某一天的值日检查清单（岗位来自当天实际值日安排；勾选状态按日期持久化；换组后当天清单按新组重建）。</summary>
+    public DutyChecklistView GetChecklist(DateOnly date)
+    {
+        DutyConfig config;
+        lock (_gate) config = _config;
+        return BuildChecklistView(config, date, RosterMap());
+    }
+
+    /// <summary>v1.16 勾选/取消某一个岗位。岗位不在当天安排里时返回 false 且不改动。</summary>
+    public bool SetChecklistItem(DateOnly date, string taskId, bool done)
+    {
+        var tid = (taskId ?? "").Trim();
+        if (tid.Length == 0) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            var schedule = BuildSchedule(_config, date);
+            if (!schedule.Tasks.Any(t => string.Equals(t.TaskId, tid, StringComparison.Ordinal))) return false;
+            var day = EnsureChecklistDay(_config, date, schedule, out var reset);
+            var item = day.Items.FirstOrDefault(i => string.Equals(i.TaskId, tid, StringComparison.Ordinal));
+            if (item is null)
+            {
+                item = new DutyChecklistItem { TaskId = tid };
+                day.Items.Add(item);
+            }
+            if (item.Done != done)
+            {
+                item.Done = done;
+                item.DoneAt = done ? _now() : null;
+                changed = true;
+            }
+            else if (!reset)
+            {
+                return false;
+            }
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+        return changed;
+    }
+
+    /// <summary>v1.16 全部勾选（<paramref name="done"/>=true）或全部撤销（false）。返回状态发生变化的岗位数。</summary>
+    public int SetChecklistAll(DateOnly date, bool done)
+    {
+        var changed = 0;
+        lock (_gate)
+        {
+            var schedule = BuildSchedule(_config, date);
+            if (schedule.Tasks.Count == 0) return 0;
+            var day = EnsureChecklistDay(_config, date, schedule, out var reset);
+            foreach (var task in schedule.Tasks)
+            {
+                var item = day.Items.FirstOrDefault(i => string.Equals(i.TaskId, task.TaskId, StringComparison.Ordinal));
+                if (item is null)
+                {
+                    item = new DutyChecklistItem { TaskId = task.TaskId };
+                    day.Items.Add(item);
+                }
+                if (item.Done == done) continue;
+                item.Done = done;
+                item.DoneAt = done ? _now() : null;
+                changed++;
+            }
+            if (changed == 0 && !reset) return 0;
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+        return changed;
+    }
+
+    /// <summary>
+    /// v1.16 自动弹出判定（纯逻辑，便于测试）：只有“放学后”（ClassClock 进入 AfterSchool）才返回 true，
+    /// 午休/普通课间/上课/放学前都不弹；当天没有有效值日安排（暂停/未配置/无岗位）不弹；
+    /// 同一天已经自动弹过一次（ChecklistAutoShownDate == date）不再弹 —— 手动关闭后不反复弹。
+    /// </summary>
+    public bool ShouldAutoShowChecklist(DateOnly date, bool isAfterSchool)
+    {
+        if (!isAfterSchool) return false;
+        lock (_gate)
+        {
+            if (_config.ChecklistAutoShownDate == date) return false;
+            var schedule = BuildSchedule(_config, date);
+            return !schedule.IsPaused && schedule.Tasks.Count > 0;
+        }
+    }
+
+    /// <summary>
+    /// v1.16 尝试占用“今天自动弹出过”的标记：成功返回 true（调用方随后弹出清单窗口）；
+    /// 已弹过或当天没有有效值日安排返回 false。标记写入 duty.json，重启应用后同一天也不会重复弹。
+    /// </summary>
+    public bool TryBeginChecklistAutoShow(DateOnly date)
+    {
+        lock (_gate)
+        {
+            if (_config.ChecklistAutoShownDate == date) return false;
+            var schedule = BuildSchedule(_config, date);
+            if (schedule.IsPaused || schedule.Tasks.Count == 0) return false;
+            _config.ChecklistAutoShownDate = date;
+            PersistCore();
+            return true;
+        }
+    }
+
+    /// <summary>v1.16 查询缺值日 / 替值 / 还值记录（可按日期范围过滤），按日期倒序。</summary>
+    public IReadOnlyList<DutySubstitutionRecord> GetSubstitutions(DateOnly? from = null, DateOnly? to = null)
+    {
+        lock (_gate)
+        {
+            return _config.Substitutions
+                .Where(r => (from is null || r.Date >= from.Value) && (to is null || r.Date <= to.Value))
+                .OrderByDescending(r => r.Date)
+                .ThenByDescending(r => r.RecordedAt)
+                .Select(r => r.Clone())
+                .ToList();
+        }
+    }
+
+    /// <summary>v1.16 新建一条缺值日/替值记录并保存，返回保存后的记录（含生成的 Id 与解析出的姓名/组/岗位名）。</summary>
+    public DutySubstitutionRecord AddSubstitution(DutySubstitutionRecord draft)
+    {
+        if (draft is null) throw new ArgumentNullException(nameof(draft));
+        DutySubstitutionRecord saved;
+        lock (_gate)
+        {
+            var record = PrepareSubstitution(_config, draft, _now(), isNew: true);
+            _config.Substitutions.Add(record);
+            _config = Normalize(_config);
+            PersistCore();
+            saved = _config.Substitutions.First(r => string.Equals(r.Id, record.Id, StringComparison.Ordinal)).Clone();
+        }
+        RaiseChanged();
+        return saved;
+    }
+
+    /// <summary>v1.16 修改一条缺值日/替值记录（按 Id 定位）。找不到返回 false。</summary>
+    public bool UpdateSubstitution(DutySubstitutionRecord record)
+    {
+        if (record is null) throw new ArgumentNullException(nameof(record));
+        var id = (record.Id ?? "").Trim();
+        if (id.Length == 0) return false;
+        lock (_gate)
+        {
+            var index = _config.Substitutions.FindIndex(r => string.Equals(r.Id, id, StringComparison.Ordinal));
+            if (index < 0) return false;
+            var existing = _config.Substitutions[index];
+            var copy = record.Clone();
+            copy.Id = id;
+            copy.RecordedAt = existing.RecordedAt;
+            var prepared = PrepareSubstitution(_config, copy, _now(), isNew: false);
+            // 保留原来的记录时间（编辑不改变“记录时间”）
+            prepared.RecordedAt = existing.RecordedAt;
+            _config.Substitutions[index] = prepared;
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+        return true;
+    }
+
+    /// <summary>v1.16 删除一条缺值日/替值记录。找不到返回 false。</summary>
+    public bool DeleteSubstitution(string id)
+    {
+        var key = (id ?? "").Trim();
+        if (key.Length == 0) return false;
+        lock (_gate)
+        {
+            var removed = _config.Substitutions.RemoveAll(r => string.Equals(r.Id, key, StringComparison.Ordinal));
+            if (removed == 0) return false;
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// v1.16 标记“已还值”：缺值学生在 <paramref name="repaidDate"/>（通常是第二天）替回了原替值学生。
+    /// 记录没有替值学生时无法还值，返回 false。
+    /// </summary>
+    public bool MarkSubstitutionRepaid(string id, DateOnly repaidDate, string? note = null)
+    {
+        var key = (id ?? "").Trim();
+        if (key.Length == 0) return false;
+        lock (_gate)
+        {
+            var record = _config.Substitutions.FirstOrDefault(r => string.Equals(r.Id, key, StringComparison.Ordinal));
+            if (record is null) return false;
+            if (string.IsNullOrWhiteSpace(record.SubstituteStudentId))
+                throw new InvalidOperationException("这条记录没有替值同学（无人替），不需要还值；如需记录请先编辑补上替值同学。");
+            record.Repaid = true;
+            record.RepaidDate = repaidDate;
+            record.RepaidNote = string.IsNullOrWhiteSpace(note) ? "已还值" : note!.Trim();
+            record.UpdatedAt = _now();
+            _config = Normalize(_config);
+            PersistCore();
+        }
+        RaiseChanged();
+        return true;
+    }
+
+    /// <summary>v1.16 把记录改回“未还值”（纠错用）。</summary>
+    public bool MarkSubstitutionUnrepaid(string id)
+    {
+        var key = (id ?? "").Trim();
+        if (key.Length == 0) return false;
+        lock (_gate)
+        {
+            var record = _config.Substitutions.FirstOrDefault(r => string.Equals(r.Id, key, StringComparison.Ordinal));
+            if (record is null) return false;
+            record.Repaid = false;
+            record.RepaidDate = null;
+            record.RepaidNote = "";
+            record.UpdatedAt = _now();
+            PersistCore();
+        }
+        RaiseChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// v1.16 本学期每人值日统计（按当前激活花名册；统计区间 = 开学第一周（或值日锚点）至今天）。
+    /// 口径：
+    /// • 已排班次数：值周制 = 被排到的周数；值日制 = 被排到的天数（均按实际安排，含临时换组/永久轮换/覆盖，暂停不计）。
+    /// • 完成次数：当天值日清单“全部岗位均勾选” 或 当天值日打卡（CheckIn）包含该生；同一人同一天只计 1 次。
+    /// • 替值次数：缺值/替值记录中作为“替值学生”的次数；缺值次数：作为“缺值学生”的次数；已还值次数：其中已标记还值的次数。
+    /// </summary>
+    public DutySemesterStats GetSemesterDutyStats(DateOnly? asOf = null)
+    {
+        DutyConfig config;
+        lock (_gate) config = _config.Clone();
+        var today = asOf ?? DateOnly.FromDateTime(_now());
+        var roster = _rosters.Active;
+        if (roster is null)
+            return new DutySemesterStats { To = today, Note = "还没有激活的花名册", HasRange = false };
+
+        var students = roster.Students.Where(s => s is not null && s.IsValid).ToList();
+        var map = new Dictionary<string, DutyStudentStat>(StringComparer.Ordinal);
+        var ordered = new List<DutyStudentStat>();
+        foreach (var student in students)
+        {
+            if (map.ContainsKey(student.Key)) continue;
+            var stat = new DutyStudentStat { StudentId = student.Key, StudentName = student.DisplayName };
+            map[student.Key] = stat;
+            ordered.Add(stat);
+        }
+
+        var startRaw = _settings.Current.SemesterFirstWeekMonday ?? config.AnchorMonday;
+        if (startRaw is null)
+            return new DutySemesterStats
+            {
+                RosterId = roster.Id, RosterName = roster.Name, To = today, Students = ordered,
+                Note = "尚未设置开学第一周（值日锚点），暂无法统计", HasRange = false
+            };
+
+        var from = ToMonday(startRaw.Value);
+        if (from > today)
+            return new DutySemesterStats
+            {
+                RosterId = roster.Id, RosterName = roster.Name, From = from, To = today, Students = ordered,
+                Note = "本学期尚未开始", HasRange = false
+            };
+        // 兜底：极端跨度（如误填多年前的开学日）最多回溯一年，避免卡死界面。
+        if (today.DayNumber - from.DayNumber > 400) from = today.AddDays(-400);
+
+        var checksByDate = new Dictionary<DateOnly, DutyCheckInItem>();
+        foreach (var item in config.CheckIns)
+        {
+            if (item is null || item.Date < from || item.Date > today) continue;
+            checksByDate[item.Date] = item;
+        }
+        var checklistByDate = new Dictionary<DateOnly, DutyChecklistDay>();
+        foreach (var day in config.Checklists)
+        {
+            if (day is null || day.Date < from || day.Date > today) continue;
+            checklistByDate[day.Date] = day;
+        }
+
+        for (var d = from; d <= today; d = d.AddDays(1))
+        {
+            var schedule = BuildSchedule(config, d);
+            if (schedule.IsPaused || schedule.Tasks.Count == 0) continue;
+            var dutyIds = schedule.Tasks
+                .SelectMany(t => t.StudentIds)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            // 已排班：值日制每天计 1 次；值周制每个自然周（周一）计 1 次（暂停周不计）。
+            var countScheduled = config.Mode == DutyMode.Daily || d == from || d.DayOfWeek == DayOfWeek.Monday;
+            if (countScheduled)
+            {
+                foreach (var id in dutyIds)
+                    if (map.TryGetValue(id, out var stat)) stat.ScheduledCount++;
+            }
+
+            // 完成：清单全部勾选（且清单属于当天这个值日组）或 当天有值日打卡。
+            var completed = new HashSet<string>(StringComparer.Ordinal);
+            if (checksByDate.TryGetValue(d, out var checkIn))
+                completed.UnionWith(checkIn.StudentIds ?? new List<string>());
+            if (checklistByDate.TryGetValue(d, out var dayState)
+                && !string.IsNullOrWhiteSpace(schedule.GroupId)
+                && string.Equals(dayState.GroupId, schedule.GroupId, StringComparison.Ordinal))
+            {
+                var allDone = schedule.Tasks.All(t => dayState.Items.Any(i => i.Done && string.Equals(i.TaskId, t.TaskId, StringComparison.Ordinal)));
+                if (allDone) completed.UnionWith(dutyIds);
+            }
+            foreach (var id in completed)
+                if (map.TryGetValue(id, out var stat)) stat.CompletedCount++;
+        }
+
+        foreach (var record in config.Substitutions)
+        {
+            if (record is null || record.Date < from || record.Date > today) continue;
+            if (!string.IsNullOrWhiteSpace(record.AbsentStudentId) && map.TryGetValue(record.AbsentStudentId, out var absent))
+            {
+                absent.AbsentCount++;
+                if (record.Repaid) absent.RepaidCount++;
+            }
+            if (!string.IsNullOrWhiteSpace(record.SubstituteStudentId) && map.TryGetValue(record.SubstituteStudentId, out var sub))
+                sub.SubstituteCount++;
+        }
+
+        return new DutySemesterStats
+        {
+            RosterId = roster.Id,
+            RosterName = roster.Name,
+            From = from,
+            To = today,
+            Students = ordered,
+            HasRange = true,
+            Note = "完成 = 当天值日清单全部勾选 或 当天值日打卡（同一人同一天只计 1 次）；替值/缺值/已还值按记录次数统计。"
+        };
+    }
+
+    private DutyChecklistView BuildChecklistView(DutyConfig config, DateOnly date, IReadOnlyDictionary<string, Student> students)
+    {
+        var schedule = BuildSchedule(config, date);
+        var day = config.Checklists.FirstOrDefault(d => d.Date == date);
+        var groupMatches = day is not null && string.Equals(day.GroupId ?? "", schedule.GroupId ?? "", StringComparison.Ordinal);
+        var items = new List<DutyChecklistTaskView>();
+        foreach (var task in schedule.Tasks)
+        {
+            var done = groupMatches && day!.Items.Any(i => i.Done && string.Equals(i.TaskId, task.TaskId, StringComparison.Ordinal));
+            items.Add(new DutyChecklistTaskView
+            {
+                TaskId = task.TaskId,
+                TaskName = task.TaskName,
+                StudentIds = task.StudentIds,
+                StudentNames = task.StudentNames,
+                Done = done
+            });
+        }
+        return new DutyChecklistView
+        {
+            Date = date,
+            GroupId = schedule.GroupId ?? "",
+            GroupName = schedule.GroupName ?? "",
+            IsPaused = schedule.IsPaused,
+            Items = items
+        };
+    }
+
+    /// <summary>取（或创建）某天的清单状态；若当天值日组与清单记录的组不一致（临时换组/轮换变化），清空旧勾选按新组重建。</summary>
+    private static DutyChecklistDay EnsureChecklistDay(DutyConfig config, DateOnly date, DutyScheduleView schedule, out bool reset)
+    {
+        reset = false;
+        var groupId = schedule.GroupId ?? "";
+        var day = config.Checklists.FirstOrDefault(d => d.Date == date);
+        if (day is null)
+        {
+            day = new DutyChecklistDay { Date = date, GroupId = groupId };
+            config.Checklists.Add(day);
+            return day;
+        }
+        if (!string.Equals(day.GroupId ?? "", groupId, StringComparison.Ordinal))
+        {
+            day.GroupId = groupId;
+            day.Items.Clear();
+            reset = true;
+        }
+        return day;
+    }
+
+    /// <summary>校验并补齐一条缺值/替值记录（姓名、值日组、岗位名）；不合法时抛 InvalidOperationException（中文原因）。</summary>
+    private DutySubstitutionRecord PrepareSubstitution(DutyConfig config, DutySubstitutionRecord draft, DateTime now, bool isNew)
+    {
+        var record = draft.Clone();
+        var students = RosterMap();
+        record.Date = draft.Date;
+        record.AbsentStudentId = (draft.AbsentStudentId ?? "").Trim();
+        if (record.AbsentStudentId.Length == 0)
+            throw new InvalidOperationException("请选择缺值日的学生。");
+        record.SubstituteStudentId = (draft.SubstituteStudentId ?? "").Trim();
+        if (record.SubstituteStudentId.Length > 0
+            && string.Equals(record.SubstituteStudentId, record.AbsentStudentId, StringComparison.Ordinal))
+            throw new InvalidOperationException("替值同学不能和缺值同学是同一人；如果没人替，请把“谁替”留空（无人替）。");
+
+        record.AbsentStudentName = ResolveStudentName(students, record.AbsentStudentId, draft.AbsentStudentName);
+        record.SubstituteStudentName = record.SubstituteStudentId.Length == 0
+            ? ""
+            : ResolveStudentName(students, record.SubstituteStudentId, draft.SubstituteStudentName);
+
+        var taskIds = (draft.TaskIds ?? new List<string>())
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        record.TaskIds = taskIds;
+        record.TaskNames = taskIds
+            .Select(id => config.Tasks.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal))?.Name)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n!)
+            .ToList();
+
+        if (string.IsNullOrWhiteSpace(record.GroupId))
+        {
+            var schedule = BuildSchedule(config, record.Date);
+            record.GroupId = schedule.GroupId ?? "";
+            record.GroupName = schedule.GroupName ?? "";
+        }
+        record.GroupId = (record.GroupId ?? "").Trim();
+        record.GroupName = (record.GroupName ?? "").Trim();
+        record.Note = (record.Note ?? "").Trim();
+        if (record.Note.Length > 500) record.Note = record.Note[..500];
+
+        if (string.IsNullOrWhiteSpace(record.Id))
+            record.Id = "sub-" + Guid.NewGuid().ToString("N")[..10];
+        if (isNew)
+        {
+            while (config.Substitutions.Any(r => string.Equals(r.Id, record.Id, StringComparison.Ordinal)))
+                record.Id = "sub-" + Guid.NewGuid().ToString("N")[..10];
+            record.RecordedAt = now;
+        }
+        record.UpdatedAt = now;
+
+        if (record.SubstituteStudentId.Length == 0)
+        {
+            // 无人替：谈不上还值
+            record.Repaid = false;
+            record.RepaidDate = null;
+            record.RepaidNote = "";
+        }
+        else if (record.Repaid)
+        {
+            record.RepaidDate ??= record.Date.AddDays(1);
+            record.RepaidNote = string.IsNullOrWhiteSpace(record.RepaidNote) ? "已还值" : record.RepaidNote.Trim();
+        }
+        else
+        {
+            record.RepaidDate = null;
+            record.RepaidNote = "";
+        }
+        return record;
+    }
+
+    private static string ResolveStudentName(IReadOnlyDictionary<string, Student> map, string studentId, string? fallback)
+    {
+        if (map.TryGetValue(studentId, out var student)) return student.DisplayName;
+        var provided = (fallback ?? "").Trim();
+        return provided.Length > 0 ? provided : studentId;
+    }
+
     /// <summary>
     /// 撤销某天的值日打卡：删除打卡记录；若该次打卡加过积分，则给当时参与的学生扣回同样分值。
     /// 返回是否真的删除了记录（当天没有打卡时返回 false）。
@@ -443,10 +963,35 @@ public sealed class DutyService : IDutyService
         }
         if (order.Count == 0) return (null, false, weekOverride?.Note ?? "");
 
+        return (GroupForCycle(config, anchorMonday, order, overrideKey), false, weekOverride?.Note ?? "");
+    }
+
+    /// <summary>
+    /// v1.16：解析某个周期（值周 = 周一；值日 = 当天）的轮换组（不含覆盖/暂停）。
+    /// 永久轮换基准优先：周期 &gt;= RotationBaseMonday 时，从 RotationBaseGroupId 起按 Order 顺序轮换；
+    /// 基准之前的历史周期仍按 AnchorMonday 起始的第 1 组公式计算，保证“永久调整只影响基准及之后”。
+    /// </summary>
+    private static string GroupForCycle(DutyConfig config, DateOnly anchorMonday, IReadOnlyList<string> order, DateOnly cycleKey)
+    {
+        if (config.RotationBaseMonday is { } baseCycle && !string.IsNullOrWhiteSpace(config.RotationBaseGroupId))
+        {
+            var baseIndex = -1;
+            for (var i = 0; i < order.Count; i++)
+            {
+                if (string.Equals(order[i], config.RotationBaseGroupId, StringComparison.Ordinal)) { baseIndex = i; break; }
+            }
+            if (baseIndex >= 0)
+            {
+                var delta = config.Mode == DutyMode.Weekly
+                    ? WeekIndex(ToMonday(baseCycle), cycleKey)
+                    : DayIndex(baseCycle, cycleKey);
+                if (delta >= 0) return order[Mod(baseIndex + delta, order.Count)];
+            }
+        }
         var index = config.Mode == DutyMode.Weekly
-            ? WeekIndex(anchorMonday, monday)
-            : DayIndex(anchorMonday, date);
-        return (order[Mod(index, order.Count)], false, weekOverride?.Note ?? "");
+            ? WeekIndex(anchorMonday, cycleKey)
+            : DayIndex(anchorMonday, cycleKey);
+        return order[Mod(index, order.Count)];
     }
 
     private DutyWeekInfo BuildWeekInfo(DutyConfig config, DateOnly anchorMonday, IReadOnlyList<string> order, DateOnly monday)
@@ -463,7 +1008,7 @@ public sealed class DutyService : IDutyService
         {
             groupId = overridden;
         }
-        groupId ??= order[Mod(WeekIndex(anchorMonday, monday), order.Count)];
+        groupId ??= GroupForCycle(config, anchorMonday, order, monday);
 
         var group = config.Groups.FirstOrDefault(g => string.Equals(g.Id, groupId, StringComparison.Ordinal));
         return new DutyWeekInfo
@@ -875,8 +1420,103 @@ public sealed class DutyService : IDutyService
             .TakeLast(730)
             .ToList();
 
+        // ---------- v1.16 永久轮换基准 ----------
+        config.RotationBaseGroupId = string.IsNullOrWhiteSpace(config.RotationBaseGroupId) ? null : config.RotationBaseGroupId.Trim();
+        if (config.RotationBaseMonday is null || config.RotationBaseGroupId is null || !validGroupIds.Contains(config.RotationBaseGroupId))
+        {
+            config.RotationBaseMonday = null;
+            config.RotationBaseGroupId = null;
+            config.RotationBaseSetAt = null;
+        }
+        else if (config.Mode == DutyMode.Weekly)
+        {
+            config.RotationBaseMonday = ToMonday(config.RotationBaseMonday.Value);
+        }
+
+        // ---------- v1.16 值日清单（按日期持久化，保留最近 400 天） ----------
+        config.Checklists ??= new List<DutyChecklistDay>();
+        var checklistDays = new Dictionary<DateOnly, DutyChecklistDay>();
+        foreach (var day in config.Checklists)
+        {
+            if (day is null) continue;
+            day.GroupId = (day.GroupId ?? "").Trim();
+            var items = new List<DutyChecklistItem>();
+            var seenTaskIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in day.Items ?? new List<DutyChecklistItem>())
+            {
+                if (item is null || string.IsNullOrWhiteSpace(item.TaskId)) continue;
+                item.TaskId = item.TaskId.Trim();
+                if (!seenTaskIds.Add(item.TaskId)) continue;
+                if (!item.Done) item.DoneAt = null;
+                items.Add(item);
+            }
+            day.Items = items;
+            checklistDays[day.Date] = day;
+        }
+        config.Checklists = checklistDays.Values
+            .OrderBy(d => d.Date.DayNumber)
+            .TakeLast(400)
+            .ToList();
+        if (config.ChecklistAutoShownDate is { } lastAuto && lastAuto > _nowDate())
+            config.ChecklistAutoShownDate = null;
+
+        // ---------- v1.16 缺值日 / 替值 / 还值记录 ----------
+        config.Substitutions ??= new List<DutySubstitutionRecord>();
+        var substitutions = new List<DutySubstitutionRecord>();
+        var usedSubIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var record in config.Substitutions)
+        {
+            if (record is null) continue;
+            record.Id = (record.Id ?? "").Trim();
+            if (record.Id.Length == 0 || !usedSubIds.Add(record.Id))
+            {
+                do { record.Id = "sub-" + Guid.NewGuid().ToString("N")[..10]; } while (!usedSubIds.Add(record.Id));
+            }
+            record.AbsentStudentId = (record.AbsentStudentId ?? "").Trim();
+            record.SubstituteStudentId = (record.SubstituteStudentId ?? "").Trim();
+            if (record.AbsentStudentId.Length == 0) continue;
+            if (string.Equals(record.AbsentStudentId, record.SubstituteStudentId, StringComparison.Ordinal))
+                record.SubstituteStudentId = "";
+            record.AbsentStudentName = (record.AbsentStudentName ?? "").Trim();
+            if (record.AbsentStudentName.Length == 0) record.AbsentStudentName = record.AbsentStudentId;
+            record.SubstituteStudentName = record.SubstituteStudentId.Length == 0 ? "" : (record.SubstituteStudentName ?? "").Trim();
+            record.GroupId = (record.GroupId ?? "").Trim();
+            record.GroupName = (record.GroupName ?? "").Trim();
+            record.TaskIds = CleanIds(record.TaskIds);
+            record.TaskNames = (record.TaskNames ?? new List<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
+            if (record.TaskIds.Count == 0) record.TaskNames = new List<string>();
+            record.Note = (record.Note ?? "").Trim();
+            record.RepaidNote = (record.RepaidNote ?? "").Trim();
+            if (record.SubstituteStudentId.Length == 0)
+            {
+                record.Repaid = false;
+                record.RepaidDate = null;
+                record.RepaidNote = "";
+            }
+            else if (record.Repaid)
+            {
+                record.RepaidDate ??= record.Date.AddDays(1);
+                if (record.RepaidNote.Length == 0) record.RepaidNote = "已还值";
+            }
+            else
+            {
+                record.RepaidDate = null;
+                record.RepaidNote = "";
+            }
+            if (record.RecordedAt == default) record.RecordedAt = _now();
+            if (record.UpdatedAt == default) record.UpdatedAt = record.RecordedAt;
+            substitutions.Add(record);
+        }
+        config.Substitutions = substitutions
+            .OrderBy(r => r.Date.DayNumber)
+            .ThenBy(r => r.RecordedAt)
+            .ToList();
+
         return config;
     }
+
+    private DateOnly _nowDate() => DateOnly.FromDateTime(_now());
 
     private static List<T> NormalizeRoles<T>(List<T> roles, Func<T, string> getKey, Action<T, string> setKey)
         where T : class

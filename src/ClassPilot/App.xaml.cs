@@ -203,6 +203,11 @@ public partial class App : Application
             case "dashboard":
                 svc.ShowDashboard();
                 break;
+            case "bigscreen":
+                // v1.16：教室大屏（仪表盘 Pro Max）——未打开则进入，已打开则退出；手动退出后仍可用本命令重新进入。
+                svc.ToggleBigScreen();
+                Log.Info($"大屏：已切换教室大屏（现在 {(svc.IsBigScreenOpen ? "已打开" : "已关闭")}）");
+                break;
             case "rosters":
                 svc.ShowRosterManager();
                 break;
@@ -354,6 +359,21 @@ public partial class App : Application
                 new ClassPilot.Views.RemoteDecreeWindow("请各位同学把数学作业交到讲台。\n\n—— 班主任\n致：全班", 12).Show();
                 Log.Info("QA：已触发全屏传旨演示");
                 break;
+            case "celebrate-preview":
+                // v1.16 QA：预览午间生日庆祝窗口（用今天的寿星；没有则使用示例名字；不影响当天“一天一次”的调度）
+                svc.PreviewBirthdayCelebration();
+                Log.Info("QA：已触发午间生日庆祝预览");
+                break;
+            case "teachers-import":
+                {
+                    // v1.16 QA：打开老师表格导入预览（可带一个文件路径参数，仅用于截图/冒烟；确认仍需在窗口里点按钮）
+                    var importWindow = new ClassPilot.Views.TeacherImportWindow(svc.Community);
+                    importWindow.Show();
+                    if (args.Length > 1 && !string.IsNullOrWhiteSpace(args[1]))
+                        importWindow.LoadFileForQa(args[1]);
+                    Log.Info("QA：已打开老师表格导入窗口");
+                    break;
+                }
             case "volume-max":
                 Log.Info($"QA：系统音量设为 100% 结果 = {ClassPilot.Core.Infrastructure.SystemVolume.SetToMaximum()}");
                 break;

@@ -32,7 +32,7 @@
                                        TextAlignment="Center" TextWrapping="Wrap" />
                             <Button x:Name="ConfirmReceiveButton" Content="确认接收…" HorizontalAlignment="Center"
                                     Margin="0,12,0,0" Padding="28,9" FontSize="17" FontWeight="SemiBold"
-                                    Background="#317FFF" Foreground="White" BorderThickness="0" Cursor="Hand"
+                                    Style="{StaticResource Button.Blue}" Background="#317FFF" Foreground="White" BorderThickness="0" Cursor="Hand"
                                     Click="OnConfirmReceiveClick" />
                             <TextBlock x:Name="AttachmentHint" FontSize="14" Foreground="#1E6B3A"
                                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0"

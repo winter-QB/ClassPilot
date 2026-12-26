@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -32,10 +33,25 @@ public sealed class AiCommandService
     /// <summary>v1.15：课程节次合理上限（1..30）。</summary>
     private const int MaxCoursePeriod = 30;
     private readonly AppServices _svc;
+    private readonly ISettingsService _settings;
+    private readonly IAiService _ai;
 
     public AiCommandService(AppServices? services = null)
     {
         _svc = services ?? AppServices.Current;
+        _settings = _svc.Settings;
+        _ai = _svc.Ai;
+    }
+
+    /// <summary>
+    /// v1.16：测试/嵌入用构造：只注入设置与本地 AI 服务（不初始化整个 AppServices）。
+    /// 此构造下 CompleteAsync / ChatAsync 可用；ExecuteAsync 需要完整 AppServices，不可用。
+    /// </summary>
+    public AiCommandService(ISettingsService settings, IAiService ai)
+    {
+        _svc = null!;
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _ai = ai ?? throw new ArgumentNullException(nameof(ai));
     }
 
     private const string ActionSystemPrompt = """
@@ -63,11 +79,117 @@ public sealed class AiCommandService
     public async Task<string?> CompleteAsync(string system, string user, int maxTokens = 256, double temperature = 0.1,
         CancellationToken ct = default)
     {
-        var ai = _svc.Settings.Current.Ai;
-        // v1.15：Key 可能是 DPAPI 密文，必须解密后判断可用性（不能只看字符串非空）
-        if (string.Equals(ai.Provider, "deepseek", StringComparison.OrdinalIgnoreCase) && AiApiSecurity.HasUsableApiKey(ai.ApiKey))
+        var ai = _settings.Current.Ai;
+        // v1.16：不再只认 "deepseek"；任意非 "local" 的 OpenAI 兼容 provider + 可用 Key/URL 都走 API 分支
+        // （Key 可能是 DPAPI 密文，由 AiChatProviderLogic.HasUsableApiConfig 解密后判断可用性）。
+        if (AiChatProviderLogic.ShouldUseApiForCommands(ai))
             return await CallOpenAiCompatibleAsync(ai, system, user, maxTokens, temperature, ct);
-        return await _svc.Ai.GenerateRawAsync(system, user, maxTokens, temperature, ct);
+        return await _ai.GenerateRawAsync(system, user, maxTokens, temperature, ct);
+    }
+
+    /// <summary>
+    /// v1.16：聊天窗口的 OpenAI 兼容多轮聊天（system prompt + history）。
+    /// - 复用本服务的 URL 校验、DPAPI 解密、60 秒超时、瞬时失败重试 1 次与错误脱敏；
+    /// - 非流式（stream=false），一次性返回完整回复；
+    /// - 不记录聊天内容与 Key，只记录状态/脱敏原因；
+    /// - 调用方取消时抛出 <see cref="OperationCanceledException"/>，由聊天窗口显示“已停止生成”。
+    /// </summary>
+    public async Task<AiApiChatResult> ChatAsync(IReadOnlyList<AiChatMessage>? history, CancellationToken ct = default)
+    {
+        var ai = _settings.Current.Ai;
+        var invalid = AiChatProviderLogic.ValidateApiConfig(ai);
+        if (invalid is not null)
+        {
+            Log.Warn("API 聊天跳过：" + invalid.Error);
+            return invalid;
+        }
+
+        var key = AiApiSecurity.UnprotectApiKey(ai.ApiKey);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            // 理论上 ValidateApiConfig 已拦截；这里兜底，仍然不记录任何 Key 片段。
+            Log.Warn("API 聊天跳过：没有可用的 API Key（密文解密失败）");
+            return AiApiChatResult.Fail(AiApiFailureKind.MissingKey,
+                "还没有配置可用的 API Key（本机无法解密）。请打开「AI 服务设置」重新填写 API Key，或改用本地模型。");
+        }
+        var endpoint = AiApiSecurity.BuildEndpoint(ai.ApiBaseUrl, "/chat/completions");
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var endpointUri))
+            return AiApiChatResult.Fail(AiApiFailureKind.InvalidConfig, "API 接口地址不合法，请打开「AI 服务设置」检查 API Base URL。");
+
+        var maxTokens = Math.Clamp(ai.MaxTokens, 32, 1024);
+        var temperature = Math.Clamp(ai.Temperature, 0.0, 1.5);
+        var payload = AiChatApiBuilder.BuildRequestPayload(ai, history, maxTokens, temperature);
+        var messages = payload["messages"] as List<AiChatApiMessage> ?? new List<AiChatApiMessage>();
+        if (!messages.Any(m => m.Role != "system"))
+            return AiApiChatResult.Fail(AiApiFailureKind.Other, "没有可发送的聊天内容。");
+        var json = AiChatApiBuilder.SerializePayload(payload);
+        var model = AiChatProviderLogic.ResolveApiModel(ai);
+        var vendor = AiChatProviderLogic.DescribeApiVendor(ai);
+
+        var failureRetried = false;
+        for (var attempt = 1; attempt <= ApiChatMaxAttempts; attempt++)
+        {
+            var post = await PostChatCompletionAsync(endpointUri, key, json, ct).ConfigureAwait(false);
+            if (post.Success)
+            {
+                var content = ExtractChatContent(post.Body);
+                if (string.IsNullOrWhiteSpace(content))
+                {
+                    Log.Warn($"API 聊天返回成功但内容为空（{vendor}/{model}）");
+                    return AiApiChatResult.Fail(AiApiFailureKind.EmptyResponse, "API 返回了空内容，请稍后再试，或换一个模型。");
+                }
+                // 只记录厂商/模型/字数/耗时，绝不记录聊天内容
+                Log.Info($"API 聊天回复成功：{vendor}/{model}，{content.Length} 字（内容不写日志）");
+                return AiApiChatResult.Ok(content);
+            }
+
+            if (post.Status is { } statusCode)
+            {
+                var status = (int)statusCode;
+                var reason = AiApiSecurity.DescribeHttpFailure(statusCode, post.Body);
+                // 只记录状态码/中文原因/服务端一句话说明（已脱敏），绝不记录 Key、Authorization 或聊天内容
+                Log.Warn($"API 聊天请求失败（第 {attempt} 次，{vendor}/{model}）：{AiApiSecurity.RedactSecret(reason, key)}");
+                if (!failureRetried && (status == 429 || status >= 500))
+                {
+                    failureRetried = true;
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                    continue;
+                }
+                var kind = statusCode switch
+                {
+                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => AiApiFailureKind.Unauthorized,
+                    HttpStatusCode.NotFound => AiApiFailureKind.InvalidConfig,
+                    HttpStatusCode.TooManyRequests => AiApiFailureKind.RateLimited,
+                    >= HttpStatusCode.InternalServerError => AiApiFailureKind.ServerError,
+                    HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity => AiApiFailureKind.ApiError,
+                    _ => AiApiFailureKind.ApiError
+                };
+                var suffix = kind switch
+                {
+                    AiApiFailureKind.Unauthorized => " 请打开「AI 服务设置」检查或重新填写 API Key。",
+                    AiApiFailureKind.InvalidConfig => " 请打开「AI 服务设置」检查 API Base URL 和模型名。",
+                    AiApiFailureKind.RateLimited => " 请稍后再试，或到提供方控制台检查额度。",
+                    AiApiFailureKind.ServerError => " 提供方服务暂时不可用，请稍后再试。",
+                    _ => " 请打开「AI 服务设置」检查模型名或接口地址，也可以换一个模型再试。"
+                };
+                return AiApiChatResult.Fail(kind, reason + suffix);
+            }
+
+            if (post.TimedOut)
+            {
+                Log.Warn($"API 聊天请求超时（{ApiRequestTimeout.TotalSeconds:0} 秒），第 {attempt} 次");
+                if (!failureRetried) { failureRetried = true; continue; }
+                return AiApiChatResult.Fail(AiApiFailureKind.Timeout,
+                    $"API 请求超时（{ApiRequestTimeout.TotalSeconds:0} 秒内没有响应）。请检查网络或「AI 服务设置」里的 API Base URL 后再试。");
+            }
+
+            // 网络错误 / 其它异常：错误信息已在 PostChatCompletionAsync 内脱敏
+            Log.Warn($"API 聊天网络错误（第 {attempt} 次）：{post.NetworkError}");
+            if (!failureRetried) { failureRetried = true; continue; }
+            return AiApiChatResult.Fail(AiApiFailureKind.Network,
+                "网络错误，无法连接 API 服务：" + post.NetworkError + "。请检查网络或「AI 服务设置」里的 API Base URL 后再试。");
+        }
+        return AiApiChatResult.Fail(AiApiFailureKind.Other, "API 请求失败，请稍后再试。");
     }
 
     public async Task<AiCommandPlan> PlanAsync(string userText, CancellationToken ct = default)
@@ -461,10 +583,63 @@ public sealed class AiCommandService
     private static string Arg(AiCommandPlan p, string key, string fallback)
         => p.Args.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
 
-    // v1.15：DeepSeek 兼容接口：单次请求 60 秒超时；失败（网络/超时/429/5xx）最多重试 1 次；
+    // v1.15：OpenAI 兼容接口：单次请求 60 秒超时；失败（网络/超时/429/5xx）最多重试 1 次；
     // response_format=json_object 若被接口/代理拒绝（400/422）则去掉该字段回退重试一次。
+    // v1.16：底层发送抽成 PostChatCompletionAsync，AI 指令与聊天窗口共用（超时/脱敏/取消行为一致）。
     private static readonly TimeSpan ApiRequestTimeout = TimeSpan.FromSeconds(60);
     private const int ApiMaxAttempts = 3;
+    /// <summary>v1.16：聊天请求最多尝试 2 次（首次 + 瞬时失败重试 1 次）。</summary>
+    private const int ApiChatMaxAttempts = 2;
+
+    /// <summary>单次 POST 的结果；成功时 Status 为 2xx 且 Body 是响应体。调用方取消会直接抛出 OCE。</summary>
+    private sealed class ApiPostResult
+    {
+        public HttpStatusCode? Status { get; init; }
+        public string Body { get; init; } = "";
+        public bool TimedOut { get; init; }
+        /// <summary>网络/其它异常的简短信息（已脱敏，不含 Key）。</summary>
+        public string NetworkError { get; init; } = "";
+        public bool Success => Status is { } s && (int)s >= 200 && (int)s < 300;
+    }
+
+    /// <summary>
+    /// 发送一次 OpenAI 兼容 /chat/completions POST（60 秒超时）。
+    /// 调用方取消时抛 OperationCanceledException；超时/网络/其它异常均转成结果，由调用方决定是否重试。
+    /// </summary>
+    private static async Task<ApiPostResult> PostChatCompletionAsync(Uri endpoint, string key, string json, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(ApiRequestTimeout);
+            using var resp = await Http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            return new ApiPostResult { Status = resp.StatusCode, Body = body };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Log.Info("API 请求已被调用方取消");
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new ApiPostResult { TimedOut = true };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new ApiPostResult { NetworkError = AiApiSecurity.RedactSecret(AiApiSecurity.ShortMessage(ex), key) };
+        }
+        catch (Exception ex)
+        {
+            return new ApiPostResult
+            {
+                NetworkError = AiApiSecurity.RedactSecret(ex.GetType().Name + ": " + AiApiSecurity.ShortMessage(ex), key)
+            };
+        }
+    }
 
     private async Task<string?> CallOpenAiCompatibleAsync(ClassPilot.Core.Settings.AiSettings ai, string system, string user,
         int maxTokens, double temperature, CancellationToken ct)
@@ -472,21 +647,21 @@ public sealed class AiCommandService
         var key = AiApiSecurity.UnprotectApiKey(ai.ApiKey);
         if (string.IsNullOrWhiteSpace(key))
         {
-            Log.Warn("DeepSeek API 调用跳过：没有可用的 API Key（未填写或密文解密失败）");
+            Log.Warn("API 调用跳过：没有可用的 API Key（未填写或密文解密失败）");
             return null;
         }
         if (!AiApiSecurity.ValidateBaseUrl(ai.ApiBaseUrl, out var urlError))
         {
-            Log.Warn("DeepSeek API 调用跳过：" + urlError);
+            Log.Warn("API 调用跳过：" + urlError);
             return null;
         }
         var endpoint = AiApiSecurity.BuildEndpoint(ai.ApiBaseUrl, "/chat/completions");
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var endpointUri))
         {
-            Log.Warn("DeepSeek API 调用跳过：接口地址不合法");
+            Log.Warn("API 调用跳过：接口地址不合法");
             return null;
         }
-        var model = string.IsNullOrWhiteSpace(ai.ApiModel) ? "deepseek-chat" : ai.ApiModel.Trim();
+        var model = AiChatProviderLogic.ResolveApiModel(ai);
 
         var useJsonFormat = true;   // 先带 response_format 请求
         var formatRetried = false;  // 去掉 response_format 的回退只做一次
@@ -494,45 +669,38 @@ public sealed class AiCommandService
 
         for (var attempt = 1; attempt <= ApiMaxAttempts; attempt++)
         {
-            try
+            var payload = new Dictionary<string, object?>
             {
-                var payload = new Dictionary<string, object?>
+                ["model"] = model,
+                ["messages"] = new[]
                 {
-                    ["model"] = model,
-                    ["messages"] = new[]
-                    {
-                        new { role = "system", content = system }, new { role = "user", content = user }
-                    },
-                    ["temperature"] = temperature,
-                    ["max_tokens"] = maxTokens,
-                    ["stream"] = false
-                };
-                if (useJsonFormat)
-                    payload["response_format"] = new Dictionary<string, string> { ["type"] = "json_object" };
+                    new { role = "system", content = system }, new { role = "user", content = user }
+                },
+                ["temperature"] = temperature,
+                ["max_tokens"] = maxTokens,
+                ["stream"] = false
+            };
+            if (useJsonFormat)
+                payload["response_format"] = new Dictionary<string, string> { ["type"] = "json_object" };
 
-                using var req = new HttpRequestMessage(HttpMethod.Post, endpointUri);
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(ApiRequestTimeout);
-                using var resp = await Http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
-                var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                if (resp.IsSuccessStatusCode)
+            var post = await PostChatCompletionAsync(endpointUri, key, JsonSerializer.Serialize(payload), ct).ConfigureAwait(false);
+            if (post.Success)
+            {
+                var content = ExtractChatContent(post.Body);
+                if (string.IsNullOrWhiteSpace(content))
                 {
-                    var content = ExtractChatContent(body);
-                    if (string.IsNullOrWhiteSpace(content))
-                    {
-                        Log.Warn("DeepSeek API 返回成功但内容为空");
-                        return null;
-                    }
-                    return content;
+                    Log.Warn("API 返回成功但内容为空");
+                    return null;
                 }
+                return content;
+            }
 
-                var status = (int)resp.StatusCode;
-                var reason = AiApiSecurity.DescribeHttpFailure(resp.StatusCode, body);
+            if (post.Status is { } statusCode)
+            {
+                var status = (int)statusCode;
+                var reason = AiApiSecurity.DescribeHttpFailure(statusCode, post.Body);
                 // 只记录状态码/中文原因/服务端一句话说明（已脱敏），绝不记录 Key 或 Authorization 头
-                Log.Warn($"DeepSeek API 请求失败（第 {attempt} 次）：{AiApiSecurity.RedactSecret(reason, key)}");
+                Log.Warn($"API 请求失败（第 {attempt} 次）：{AiApiSecurity.RedactSecret(reason, key)}");
 
                 // 请求格式/参数被拒绝时优先怀疑 response_format 不被该（代理/兼容）服务支持：去掉后重试一次
                 if (useJsonFormat && !formatRetried && (status == 400 || status == 422))
@@ -550,30 +718,15 @@ public sealed class AiCommandService
                 }
                 return null;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            if (post.TimedOut)
             {
-                Log.Info("DeepSeek API 请求已被调用方取消");
-                throw;
-            }
-            catch (OperationCanceledException)
-            {
-                Log.Warn($"DeepSeek API 请求超时（{ApiRequestTimeout.TotalSeconds:0} 秒），第 {attempt} 次");
+                Log.Warn($"API 请求超时（{ApiRequestTimeout.TotalSeconds:0} 秒），第 {attempt} 次");
                 if (!failureRetried) { failureRetried = true; continue; }
                 return null;
             }
-            catch (HttpRequestException ex)
-            {
-                Log.Warn($"DeepSeek API 网络错误（第 {attempt} 次）：" +
-                         AiApiSecurity.RedactSecret(AiApiSecurity.ShortMessage(ex), key));
-                if (!failureRetried) { failureRetried = true; continue; }
-                return null;
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("DeepSeek API 调用异常：" +
-                         AiApiSecurity.RedactSecret(ex.GetType().Name + ": " + AiApiSecurity.ShortMessage(ex), key));
-                return null;
-            }
+            Log.Warn($"API 网络错误（第 {attempt} 次）：{post.NetworkError}");
+            if (!failureRetried) { failureRetried = true; continue; }
+            return null;
         }
         return null;
     }

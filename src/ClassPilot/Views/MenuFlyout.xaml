@@ -164,6 +164,10 @@
                 <Button x:Name="MenuDashboard" Style="{StaticResource Menu.Item}" Click="OnDashboardClick">
                     <TextBlock Text="仪表盘" />
                 </Button>
+                <!-- v1.16：教室大屏（仪表盘 Pro Max） -->
+                <Button x:Name="MenuBigScreen" Style="{StaticResource Menu.Item}" Click="OnBigScreenClick">
+                    <TextBlock Text="教室大屏" />
+                </Button>
                 <Button x:Name="MenuChat" Style="{StaticResource Menu.Item}" Click="OnChatClick">
                     <TextBlock Text="和 ClassPilot聊天" />
                 </Button>
@@ -366,5 +370,4 @@
         </Border>
     </Grid>
 </Window>
-
 

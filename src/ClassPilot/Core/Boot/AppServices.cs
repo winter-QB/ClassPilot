@@ -7,6 +7,10 @@ using ClassPilot.Core.Ai;
 using ClassPilot.Core.Duty;
 using ClassPilot.Core.Audio;
 using ClassPilot.Core.Backup;
+using ClassPilot.Core.BigScreen;
+using ClassPilot.Core.Celebrations;
+using ClassPilot.Core.ClassSite;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.Grouping;
 using ClassPilot.Core.Growth;
 using ClassPilot.Core.Infrastructure;
@@ -62,6 +66,16 @@ public sealed class AppServices
     // v1.4.0：单双周 / 值周·值日
     public IWeekParityService WeekParity { get; }
     public IDutyService Duty { get; }
+    // v1.16：班级老师/纪念日/今日生日（dev-classstation、dev-bigscreen 直接读取）
+    public CommunityService Community { get; }
+    /// <summary>v1.16：学期徽章/奖状服务（GetStudentBadges / ExportAllHtml 等）。</summary>
+    public SemesterAwardService Awards { get; }
+    /// <summary>v1.16：教室大屏（仪表盘 Pro Max）——自动进入时段调度 + 手动打开/关闭。</summary>
+    public BigScreenService BigScreen { get; }
+    /// <summary>v1.16：离线班级小站服务（大屏「打开班级小站」入口）。</summary>
+    public ClassSiteService ClassSite { get; }
+    /// <summary>v1.16：午间生日庆祝调度服务（启动后可用）。</summary>
+    public BirthdayCelebrationService? Celebrations { get; private set; }
 
     public PetWindow? PetWindow { get; private set; }
 
@@ -73,6 +87,9 @@ public sealed class AppServices
 
     /// <summary>v1.8.0：手机遥控（校园局域网，默认关闭）。</summary>
     public RemoteControlService? RemoteControl { get; private set; }
+
+    /// <summary>v1.16：定时传旨 + 消息模板服务（Start 中创建并启动轻量定时器；Shutdown 时释放）。</summary>
+    public ScheduledDecreeService? ScheduledDecrees { get; private set; }
 
     /// <summary>v1.8.0：自动更新检查（强制开启，不可关闭）。</summary>
     public AutoUpdateService? AutoUpdate { get; private set; }
@@ -97,7 +114,10 @@ public sealed class AppServices
         IBackupService backup,
         IAiService ai,
         IWeekParityService weekParity,
-        IDutyService duty)
+        IDutyService duty,
+        CommunityService community,
+        SemesterAwardService awards,
+        BigScreenService bigScreen)
     {
         Settings = settings;
         Rosters = rosters;
@@ -114,6 +134,10 @@ public sealed class AppServices
         Ai = ai;
         WeekParity = weekParity;
         Duty = duty;
+        Community = community;
+        Awards = awards;
+        BigScreen = bigScreen;
+        ClassSite = new ClassSiteService(this);
         Wire();
     }
 
@@ -135,7 +159,10 @@ public sealed class AppServices
         var growth = new PetGrowthService();
         var backup = new BackupService();
         var ai = new AiService(settings);
-        _current = new AppServices(settings, rosters, picker, timetable, schedule, clock, timers, audio, notices, grouping, growth, backup, ai, weekParity, duty);
+        var community = new CommunityService(null, () => rosters.Rosters, () => rosters.Active?.Id);
+        var awards = new SemesterAwardService();
+        var bigScreen = new BigScreenService();
+        _current = new AppServices(settings, rosters, picker, timetable, schedule, clock, timers, audio, notices, grouping, growth, backup, ai, weekParity, duty, community, awards, bigScreen);
         return _current;
     }
 
@@ -150,6 +177,8 @@ public sealed class AppServices
 
         // 上下课/放学/大课间边界
         Clock.Transition += OnClassTransition;
+        // v1.16：值日检查清单自动弹出（仅放学后 AfterSchool 阶段；每日一次）
+        Clock.Tick += OnDutyChecklistTick;
 
         // 课表/设置变化 -> 时钟立即重算
         Timetable.Changed += (_, _) => Clock.Refresh();
@@ -231,19 +260,41 @@ public sealed class AppServices
             Log.Error("创建托盘图标失败", ex);
         }
         Clock.Start();
+        // v1.16：应用在放学后才启动时，也在这里补一次“今日值日清单”自动弹出判定。
+        TryBeginDutyChecklistAutoShow();
         try
         {
             NapReminder = new NapReminderService();
             NapReminder.Start();
         }
         catch (Exception ex) { Log.Error("启动午间强提醒服务失败", ex); }
+        // v1.16：午间生日庆祝（当天有学生/老师过生日时，午间随机触发一次；一天一次）
+        try
+        {
+            Celebrations = new BirthdayCelebrationService(Community, () => Settings.Current, ShowBirthdayCelebration);
+            Celebrations.Start();
+        }
+        catch (Exception ex) { Log.Error("启动午间生日庆祝服务失败", ex); }
+        // v1.16：教室大屏自动进入时段（每 5 秒检查；应用启动时已在时段内则自动进入）
+        try
+        {
+            BigScreen.Start();
+        }
+        catch (Exception ex) { Log.Error("启动教室大屏服务失败", ex); }
         try
         {
             RemoteControl = new RemoteControlService();
+            // v1.16：班级小站 —— 在线版由现有本地 HTTP 服务实时生成（GET /site），传旨走 POST /api/site/decree。
+            RemoteControl.SiteHtmlProvider = () => ClassSite.BuildHtml(online: true);
+            // v1.16 安全加固 H2：在线小站 / 小站传旨开关（默认关闭，存于 class-site-settings.json）；路由每次请求实时读取，设置里切换立即生效。
+            RemoteControl.SiteOnlineEnabledProvider = () => ClassSite.Store.Current.OnlineSiteEnabled;
+            RemoteControl.SiteDecreeEnabledProvider = () => ClassSite.Store.Current.SiteDecreeEnabled;
             RemoteControl.Messages.SetHistoryLimit(Settings.Current.RemoteMessageHistoryLimit);
             RemoteControl.Messages.MessageAdded += (_, m) =>
             {
-                if (!string.Equals(m.Direction, "in", StringComparison.Ordinal)) return;
+                // v1.16 安全加固 H2：待审核 / 已忽略的小站传旨只进消息列表（持久化），不弹全屏、不响铃、不朗读；
+                // 老师审核通过后由 ApprovePendingDecree 放进同一个全屏传旨队列（ShowNextRemoteAlert）。
+                if (!RemoteMessageStore.ShouldRaiseDecreeAlert(m)) return;
                 try
                 {
                     RunOnUi(() =>
@@ -277,6 +328,13 @@ public sealed class AppServices
             }
         }
         catch (Exception ex) { Log.Error("启动手机遥控服务失败", ex); }
+        // v1.16：定时传旨 + 消息模板（独立于手机遥控开关；到点发送时若 RemoteControl 未启动会记录失败，不补发、不刷屏）。
+        try
+        {
+            ScheduledDecrees = new ScheduledDecreeService(classNameProvider: () => Rosters.Active?.Name);
+            ScheduledDecrees.Start();
+        }
+        catch (Exception ex) { Log.Error("启动定时传旨服务失败", ex); }
         try { Ai.TryAutoLoad(); }
         catch (Exception ex) { Log.Error("AI 自动加载失败", ex); }
 
@@ -371,10 +429,20 @@ public sealed class AppServices
             TrayIcon = null;
             NapReminder?.Dispose();
             NapReminder = null;
+            // v1.16：先停定时传旨调度，再释放远端消息服务，避免发送时撞上已释放的 RemoteControl。
+            ScheduledDecrees?.Dispose();
+            ScheduledDecrees = null;
             RemoteControl?.Dispose();
             RemoteControl = null;
+            // v1.16：释放班级小站（停止自动刷新计时器并取消数据变化订阅）
+            ClassSite.Dispose();
             AutoUpdate?.Dispose();
             AutoUpdate = null;
+            Celebrations?.Dispose();
+            Celebrations = null;
+            try { _celebrationWindow?.Close(); } catch { /* ignore */ }
+            _celebrationWindow = null;
+            BigScreen.Dispose();
         }
         catch (Exception ex)
         {
@@ -530,6 +598,18 @@ public sealed class AppServices
     /// <summary>v1.8.0：手机遥控管理窗口。</summary>
     public RemoteControlWindow ShowRemoteControlWindow() => ShowWindow(() => new RemoteControlWindow());
     public RemoteMessagesWindow ShowRemoteMessagesWindow() => ShowWindow(() => new RemoteMessagesWindow());
+    /// <summary>v1.16：定时传旨 + 消息模板管理窗口。</summary>
+    public ScheduledDecreeWindow ShowScheduledDecreeWindow() => ShowWindow(() => new ScheduledDecreeWindow());
+
+    // ---- v1.16：教室大屏（仪表盘 Pro Max） ----
+    /// <summary>手动进入教室大屏（已打开时聚焦/置顶）。可在菜单/托盘/IPC 等 UI 线程入口调用。</summary>
+    public void ShowBigScreen() => BigScreen.ShowBigScreen();
+    /// <summary>关闭教室大屏（不退出应用；时段内会记录“本轮已手动退出”，本轮不再自动弹出）。</summary>
+    public void HideBigScreen() => BigScreen.HideBigScreen();
+    /// <summary>切换教室大屏：已打开则关闭，未打开则手动进入（IPC --cmd bigscreen 使用）。</summary>
+    public void ToggleBigScreen() => BigScreen.ToggleBigScreen();
+    /// <summary>教室大屏当前是否打开。</summary>
+    public bool IsBigScreenOpen => BigScreen.IsOpen;
 
     /// <summary>v1.13.0：收到学生/远端来信时按“传旨”规格全屏强提醒；多个提醒排队，不覆盖。</summary>
     private void ShowNextRemoteAlert()
@@ -588,8 +668,53 @@ public sealed class AppServices
         }
     }
 
+    // =========================================================================
+    // v1.16 安全加固 H2：小站待审核传旨（老师审核）
+    // =========================================================================
+
+    /// <summary>
+    /// 审核通过一条待审核的小站传旨：清除待审核标记（落盘、之后长期保留），并把它放进现有全屏传旨队列（ShowNextRemoteAlert）。
+    /// 发件人（Sender=登录会话显示名）与收件人（正文首行“致：…”、Recipients）原样显示。消息不存在/已处理返回 false。
+    /// </summary>
+    public bool ApprovePendingDecree(long messageId)
+    {
+        var store = RemoteControl?.Messages;
+        if (store is null) return false;
+        var msg = store.ApprovePendingReview(messageId);
+        if (msg is null) return false;
+        try
+        {
+            RunOnUi(() =>
+            {
+                _remoteAlertQueue.Enqueue(msg);
+                ShowNextRemoteAlert();
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // 审核状态已落盘：全屏显示失败不回滚审核，只记日志。
+            Log.Warn("审核通过小站传旨后显示全屏提醒失败：" + ex.Message);
+            return true;
+        }
+    }
+
+    /// <summary>忽略一条待审核的小站传旨：标记已忽略（列表显示“已忽略”），不弹全屏、不响铃、不朗读。</summary>
+    public bool IgnorePendingDecree(long messageId)
+    {
+        try { return RemoteControl?.Messages.IgnorePendingReview(messageId) ?? false; }
+        catch (Exception ex) { Log.Warn("忽略小站传旨失败：" + ex.Message); return false; }
+    }
     /// <summary>v1.9.5：自愿捐赠页（不主动弹窗）。</summary>
     public DonateWindow ShowDonateWindow() => ShowWindow(() => new DonateWindow());
+
+    /// <summary>v1.16：学期奖状与徽章窗口（设置 → 生日与纪念日 入口）。</summary>
+    public SemesterAwardWindow ShowSemesterAwardWindow()
+    {
+        var w = ShowWindow(() => new SemesterAwardWindow());
+        w.ShowInTaskbar = true;
+        return w;
+    }
 
     /// <summary>v1.7.0：临时修改当天时间表（提前放学 / 缩短课时）。</summary>
     public DayPeriodsWindow ShowDayPeriodsWindow() => ShowWindow(() => new DayPeriodsWindow());
@@ -664,6 +789,95 @@ public sealed class AppServices
     }
 
     public void PreviewTimerTimeout() => Notices.ShowTimerTimeout();
+
+    // =========================================================================
+    // v1.16：午间生日庆祝
+    // =========================================================================
+
+    private BirthdayCelebrationWindow? _celebrationWindow;
+
+    /// <summary>显示午间生日庆祝窗口（由 BirthdayCelebrationService 到点调用）。置顶、不抢焦点、Esc/点击/自动关闭。</summary>
+    private void ShowBirthdayCelebration(IReadOnlyList<BirthdayPerson> people, int durationSeconds)
+    {
+        try
+        {
+            if (_celebrationWindow is { IsVisible: true }) return;
+            var sound = false;
+            try { sound = Settings.Current.BirthdayCelebrationSoundEnabled; } catch { /* 默认静音 */ }
+            var window = new BirthdayCelebrationWindow(people, durationSeconds, sound);
+            _celebrationWindow = window;
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_celebrationWindow, window)) _celebrationWindow = null;
+            };
+            window.Show();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显示午间生日庆祝窗口失败", ex);
+        }
+    }
+
+    /// <summary>设置页“预览午间庆祝效果”：用今天真实的寿星；今天没有寿星时用示例名字预览。不影响当天“一天一次”的调度。</summary>
+    public void PreviewBirthdayCelebration()
+    {
+        IReadOnlyList<BirthdayPerson> people;
+        try { people = Community.GetTodayBirthdayPeople(); }
+        catch { people = Array.Empty<BirthdayPerson>(); }
+        if (people.Count == 0)
+        {
+            people = new[]
+            {
+                new BirthdayPerson { Name = "示例同学", IsTeacher = false, Role = "学生", Detail = "示例预览" }
+            };
+        }
+        ShowBirthdayCelebration(people, 15);
+    }
+
+    // =========================================================================
+    // v1.16：值日检查清单（放学后自动弹出，每天一次；零点自动隐藏）
+    // =========================================================================
+
+    /// <summary>打开今日值日清单窗口（值日窗口 / 设置区 / 自动弹出共用）。已在显示时激活现有窗口。</summary>
+    public DutyChecklistWindow ShowDutyChecklistWindow()
+    {
+        var w = ShowWindow(() => new DutyChecklistWindow());
+        w.ShowInTaskbar = true;
+        return w;
+    }
+
+    private void OnDutyChecklistTick(object? sender, ScheduleSnapshot snapshot)
+    {
+        try
+        {
+            if (!IsInitialized || snapshot.Phase != SchedulePhase.AfterSchool) return;
+            TryBeginDutyChecklistAutoShow();
+        }
+        catch (Exception ex) { Log.Error("值日清单自动弹出判定失败", ex); }
+    }
+
+    /// <summary>
+    /// 放学后自动弹出今日值日清单：仅当 ClassClock 处于 AfterSchool（放学后至零点；应用在放学后才启动也会处于该阶段）时，
+    /// 由 DutyService 判定当天尚未自动弹过且有有效值日安排，然后弹出；每日最多自动弹一次，用户手动关闭后不再反复弹。
+    /// 返回是否本次弹出了窗口。
+    /// </summary>
+    public bool TryBeginDutyChecklistAutoShow()
+    {
+        try
+        {
+            if (!IsInitialized) return false;
+            if (Clock.Current.Phase != SchedulePhase.AfterSchool) return false;
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            if (!Duty.TryBeginChecklistAutoShow(today)) return false;
+            ShowDutyChecklistWindow();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("自动弹出值日清单失败", ex);
+            return false;
+        }
+    }
 
     // =========================================================================
     // 线程辅助

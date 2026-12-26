@@ -1,0 +1,351 @@
+<Window x:Class="ClassPilot.Views.ScheduledDecreeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="定时传旨 · 消息模板 - ClassPilot"
+        Width="1140" Height="760" MinWidth="980" MinHeight="660"
+        WindowStartupLocation="CenterScreen"
+        Background="#F5F7FB" FontFamily="{StaticResource Font.Regular}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <!-- 蓝底按钮：任何状态（常态/悬浮/按下）都是蓝底白字 -->
+        <Style x:Key="BlueButton" TargetType="Button">
+            <Setter Property="Background" Value="#317FFF" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="16,7" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontFamily" Value="{StaticResource Font.Medium}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}"
+                                              TextElement.FontFamily="{TemplateBinding FontFamily}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4A8CFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#0051D6" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 浅蓝底按钮（蓝字） -->
+        <Style x:Key="SoftButton" TargetType="Button">
+            <Setter Property="Background" Value="#EEF3FF" />
+            <Setter Property="Foreground" Value="#1D4ED8" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#DCE8FF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#C9DBFF" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DangerButton" TargetType="Button">
+            <Setter Property="Background" Value="#FFF1F0" />
+            <Setter Property="Foreground" Value="#C0392B" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFE1DE" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="16" />
+        </Style>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#12305A" />
+            <Setter Property="FontFamily" Value="{StaticResource Font.Medium}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Margin" Value="0,12,0,5" />
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#6B7A90" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <!-- 列表项：未选中深色字；选中 = 蓝底白字 -->
+        <Style x:Key="ItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="#1F2A44" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="0,3" />
+            <Setter Property="Padding" Value="11,8" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="#F5F8FF" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E8F0FF" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#317FFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Foreground" Value="White" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 头部：深蓝底白字 -->
+        <Border Grid.Row="0" Background="#12305A" CornerRadius="12" Padding="18,13" Margin="0,0,0,10">
+            <Grid>
+                <StackPanel>
+                    <TextBlock Text="定时传旨 · 消息模板" Foreground="White" FontSize="22" FontWeight="Bold" />
+                    <TextBlock Foreground="#C7D8F5" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"
+                               Text="到点自动把传旨发给所选远端（本地时间 HH:mm）；应用未运行时错过的时刻不补发。发件人、收件对象与「远端消息」窗口一致。" />
+                </StackPanel>
+                <Button Content="关闭" HorizontalAlignment="Right" VerticalAlignment="Top" Style="{StaticResource SoftButton}"
+                        Click="OnCloseClick" />
+            </Grid>
+        </Border>
+
+        <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0">
+            <!-- ================= 定时传旨 ================= -->
+            <TabItem Header="定时传旨" FontSize="14" Foreground="#12305A">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="340" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左侧：定时列表 -->
+                    <Border Grid.Column="0" Style="{StaticResource Card}">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+                                <Button Content="＋ 新建定时传旨" Style="{StaticResource BlueButton}" Click="OnNewDecreeClick" />
+                                <Button Content="删除" Style="{StaticResource DangerButton}" Margin="8,0,0,0" Click="OnDeleteDecreeClick" />
+                            </StackPanel>
+                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Margin="2,8,2,6"
+                                       Text="选中一项在右侧查看/编辑；蓝底高亮为当前编辑项。" />
+                            <ListBox x:Name="DecreeList" BorderThickness="0" Background="Transparent"
+                                     ItemContainerStyle="{StaticResource ItemStyle}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="OnDecreeSelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}" FontFamily="{StaticResource Font.Medium}" FontSize="13.5"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Line1}" FontSize="11.5" Opacity="0.88" Margin="0,3,0,0"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Line2}" FontSize="11.5" Opacity="0.72" Margin="0,2,0,0"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 右侧：编辑表单 -->
+                    <Border Grid.Column="2" Style="{StaticResource Card}">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Content="保存" Style="{StaticResource BlueButton}" MinWidth="96" Click="OnSaveDecreeClick" />
+                                <Button Content="立即发送一次" Style="{StaticResource SoftButton}" Margin="8,0,0,0" Click="OnSendNowClick"
+                                        ToolTip="立即按当前已保存的内容/发件人/收件对象发送一次；不影响定时计划，也不占用今天的定时发送" />
+                                <TextBlock x:Name="DecreeStatusText" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                            </StackPanel>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="EditorTitle" Text="新建定时传旨" FontFamily="{StaticResource Font.Bold}" FontSize="16" Foreground="#12305A" />
+
+                                    <TextBlock Text="名称 / 备注（可选，仅用于列表显示）" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="NameBox" FontSize="13" Padding="7,5" MaxLength="60" />
+
+                                    <TextBlock Text="传旨内容 *" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="ContentBox" FontSize="14" Padding="8,6" MinHeight="108" MaxHeight="200"
+                                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
+                                    <DockPanel Margin="0,6,0,0" LastChildFill="True">
+                                        <Button Content="追加到内容" DockPanel.Dock="Right" Style="{StaticResource SoftButton}" Margin="6,0,0,0" Click="OnAppendTemplateClick" />
+                                        <Button Content="套用模板" DockPanel.Dock="Right" Style="{StaticResource SoftButton}" Margin="6,0,0,0" Click="OnApplyTemplateClick" />
+                                        <ComboBox x:Name="TemplateBox" FontSize="12.5" MinHeight="28" DisplayMemberPath="Title"
+                                                  ToolTip="选择一条消息模板" />
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
+                                               Text="可用占位符：{班名} 当前激活花名册名称、{日期}、{时间}、{发件人}；到点发送时自动替换。" />
+
+                                    <TextBlock Text="发件人（显示在网页/远端/主端消息上；留空则显示“主端”）" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="SenderBox" FontSize="13" Padding="7,5" MaxLength="40" />
+
+                                    <TextBlock Text="收件对象" Style="{StaticResource FieldLabel}" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="AllRadio" Content="所有人" GroupName="DecreeTarget" IsChecked="True"
+                                                     VerticalAlignment="Center" FontSize="13" Checked="OnTargetRadioChanged" />
+                                        <RadioButton x:Name="SelectedRadio" Content="指定远端（可多选）" GroupName="DecreeTarget" Margin="16,0,0,0"
+                                                     VerticalAlignment="Center" FontSize="13" Checked="OnTargetRadioChanged" />
+                                        <Button Content="刷新远端" Style="{StaticResource SoftButton}" Margin="14,0,0,0" Click="OnRefreshRecipientsClick" />
+                                        <TextBlock x:Name="RecipientHint" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                    </StackPanel>
+                                    <Border Background="#F5F8FF" CornerRadius="8" Padding="8,4" Margin="0,6,0,0">
+                                        <ScrollViewer MaxHeight="76" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <WrapPanel x:Name="RecipientsPanel" Orientation="Horizontal" />
+                                        </ScrollViewer>
+                                    </Border>
+
+                                    <TextBlock Text="发送时间（本地时间，24 小时制）" Style="{StaticResource FieldLabel}" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <ComboBox x:Name="HourBox" Width="68" FontSize="13" />
+                                        <TextBlock Text="时" VerticalAlignment="Center" Margin="6,0,10,0" Foreground="#12305A" FontSize="13" />
+                                        <ComboBox x:Name="MinuteBox" Width="68" FontSize="13" />
+                                        <TextBlock Text="分" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#12305A" FontSize="13" />
+                                        <TextBlock x:Name="NextFireHint" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                    </StackPanel>
+
+                                    <TextBlock Text="重复策略" Style="{StaticResource FieldLabel}" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <ComboBox x:Name="RepeatBox" Width="230" FontSize="13" SelectionChanged="OnRepeatChanged">
+                                            <ComboBoxItem Content="不重复（仅一次）" />
+                                            <ComboBoxItem Content="每天" />
+                                            <ComboBoxItem Content="每周指定星期几（可多选）" />
+                                            <ComboBoxItem Content="工作日（周一至周五）" />
+                                        </ComboBox>
+                                        <StackPanel x:Name="OncePanel" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="日期" VerticalAlignment="Center" FontSize="13" Foreground="#12305A" Margin="0,0,6,0" />
+                                            <DatePicker x:Name="OnceDatePicker" Width="140" FontSize="12.5" SelectedDateChanged="OnFormDetailChanged" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="WeeklyPanel" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                            <CheckBox x:Name="WdMon" Content="周一" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdTue" Content="周二" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdWed" Content="周三" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdThu" Content="周四" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdFri" Content="周五" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdSat" Content="周六" Margin="0,0,8,0" FontSize="12.5" />
+                                            <CheckBox x:Name="WdSun" Content="周日" FontSize="12.5" />
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <CheckBox x:Name="EnabledBox" Content="启用（到点自动发送）" FontSize="13" Margin="0,14,0,0" IsChecked="True" />
+
+                                    <Border Background="#F5F8FF" CornerRadius="8" Padding="10,7" Margin="0,12,0,0">
+                                        <TextBlock x:Name="LastRunText" Style="{StaticResource Hint}" Text="尚未发送过。" />
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ================= 消息模板 ================= -->
+            <TabItem Header="消息模板" FontSize="14" Foreground="#12305A">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="340" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Style="{StaticResource Card}">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+                                <Button Content="＋ 新建模板" Style="{StaticResource BlueButton}" Click="OnNewTemplateClick" />
+                                <Button Content="删除" Style="{StaticResource DangerButton}" Margin="8,0,0,0" Click="OnDeleteTemplateClick" />
+                            </StackPanel>
+                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Margin="2,8,2,6"
+                                       Text="模板可在「定时传旨」编辑时套用，也可在「远端消息」发送框旁一键插入。" />
+                            <ListBox x:Name="TemplateList" BorderThickness="0" Background="Transparent"
+                                     ItemContainerStyle="{StaticResource ItemStyle}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="OnTemplateSelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}" FontFamily="{StaticResource Font.Medium}" FontSize="13.5"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Preview}" FontSize="11.5" Opacity="0.78" Margin="0,3,0,0"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Content="保存模板" Style="{StaticResource BlueButton}" MinWidth="96" Click="OnSaveTemplateClick" />
+                                <TextBlock x:Name="TemplateStatusText" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                            </StackPanel>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="TemplateEditorTitle" Text="新建模板" FontFamily="{StaticResource Font.Bold}" FontSize="16" Foreground="#12305A" />
+                                    <TextBlock Text="模板标题 *" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="TemplateTitleBox" FontSize="13" Padding="7,5" MaxLength="60" />
+                                    <TextBlock Text="模板内容 *" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="TemplateContentBox" FontSize="14" Padding="8,6" MinHeight="200" MaxHeight="360"
+                                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                               Text="可用占位符：{班名} 当前激活花名册名称、{日期}（如 2026年12月26日）、{时间}（HH:mm）、{发件人}（仅在定时传旨里替换；普通发送框插入时为空）。" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>

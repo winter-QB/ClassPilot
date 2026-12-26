@@ -41,10 +41,11 @@
         </Grid.RowDefinitions>
         <Grid Grid.Row="0" Margin="48,34,48,0">
             <StackPanel>
-                <TextBlock Text="CLASS PICK" Foreground="#67D7FF" FontSize="16" FontWeight="Bold" />
+                <TextBlock Text="CLASS PICK" Foreground="#FFFFFF" FontSize="16" FontWeight="Bold" />
                 <TextBlock x:Name="RosterLabel" Foreground="#AFC4E8" FontSize="18" Margin="0,8,0,0" />
+                <TextBlock x:Name="CycleLabel" Foreground="#FFFFFF" FontSize="19" FontWeight="SemiBold" Margin="0,6,0,0" />
             </StackPanel>
-            <TextBlock Text="ESC 关闭" Foreground="#7287A7" FontSize="14" HorizontalAlignment="Right" VerticalAlignment="Top" />
+            <TextBlock Text="ESC 关闭" Foreground="#B3FFFFFF" FontSize="14" HorizontalAlignment="Right" VerticalAlignment="Top" />
         </Grid>
         <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center">
             <TextBlock x:Name="HintText" Text="准备好后按空格或点下方按钮" Foreground="#AFC4E8"
@@ -52,7 +53,7 @@
             <TextBlock x:Name="NameText" Text="?" Foreground="White" FontSize="190" FontWeight="Bold"
                        HorizontalAlignment="Center" TextAlignment="Center" Margin="0,12,0,0"
                        TextTrimming="CharacterEllipsis" MaxWidth="1700" />
-            <TextBlock x:Name="IdText" Text="" Foreground="#67D7FF" FontSize="42" FontWeight="SemiBold"
+            <TextBlock x:Name="IdText" Text="" Foreground="#FFFFFF" FontSize="42" FontWeight="SemiBold"
                        HorizontalAlignment="Center" Margin="0,2,0,0" />
         </StackPanel>
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,44">

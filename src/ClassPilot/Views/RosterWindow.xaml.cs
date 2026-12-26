@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using ClassPilot.Core.Abstractions;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 
@@ -422,11 +423,15 @@ public partial class RosterWindow : Window
         var byOriginalKey = new Dictionary<string, Student>(StringComparer.Ordinal);
         var seenNewKeys = new HashSet<string>(StringComparer.Ordinal);
         var dropped = 0;
+        var badBirthday = 0;
         foreach (var student in _students)
         {
             if (student is null) continue;
             student.Id = (student.Id ?? "").Trim();
             student.Name = (student.Name ?? "").Trim();
+            var rawBirthday = (student.Birthday ?? "").Trim();
+            student.Birthday = BirthdayParser.NormalizeToStored(rawBirthday);
+            if (rawBirthday.Length > 0 && student.Birthday is null) badBirthday++;
             if (!student.IsValid || !seenNewKeys.Add(student.Key))
             {
                 dropped++;
@@ -474,9 +479,10 @@ public partial class RosterWindow : Window
 
         roster.Students = valid;
         Rosters.Update(roster);
+        var badNote = badBirthday > 0 ? $"，有 {badBirthday} 行生日格式无法识别已留空" : "";
         StatusText.Text = dropped > 0
-            ? $"已保存 {valid.Count} 人，忽略了 {dropped} 行空行或重复项"
-            : $"已保存 {valid.Count} 人";
+            ? $"已保存 {valid.Count} 人，忽略了 {dropped} 行空行或重复项{badNote}"
+            : $"已保存 {valid.Count} 人{badNote}";
     }
 
     private void OnNewManualClick(object sender, RoutedEventArgs e)

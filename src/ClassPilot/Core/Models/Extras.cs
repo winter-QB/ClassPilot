@@ -12,9 +12,14 @@ public sealed class CountdownEventItem
     /// <summary>目标日期（只到日，不含时间）。</summary>
     public DateOnly Date { get; set; } = DateOnly.FromDateTime(DateTime.Now);
     public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// v1.16：是否在课表展开形态的“重要日子”倒计时区显示（独立于 <see cref="Enabled"/> 的第三个开关）。
+    /// 默认 true：旧 settings.json 缺少该字段时反序列化后仍为 true，原有启用事件保持显示。
+    /// </summary>
+    public bool ShowOnTimetable { get; set; } = true;
     public string Color { get; set; } = "#FF6B6B";
 
-    public CountdownEventItem Clone() => new() { Id = Id, Name = Name, Date = Date, Enabled = Enabled, Color = Color };
+    public CountdownEventItem Clone() => new() { Id = Id, Name = Name, Date = Date, Enabled = Enabled, ShowOnTimetable = ShowOnTimetable, Color = Color };
 
     /// <summary>剩余天数：0=今天，1=明天，负数=已过去。</summary>
     public int DaysLeft(DateOnly today) => Date.DayNumber - today.DayNumber;

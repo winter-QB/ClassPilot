@@ -5,6 +5,8 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.ClassSite;
+using ClassPilot.Core.Duty;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 using ClassPilot.Views;
@@ -33,6 +35,24 @@ public sealed class RemoteControlService : IDisposable
     private volatile string[] _listenAddresses = Array.Empty<string>();
     // v1.15：配对尝试限流（同一来源 IP 每分钟 10 次）。
     private readonly PairAttemptLimiter _pairLimiter = new(10, TimeSpan.FromSeconds(60));
+    // v1.16：值日照片上传限速（每会话 10 张/分钟、每 IP 30 张/分钟），防止已配对会话循环上传写满磁盘。
+    private readonly DutyPhotoRateLimiter _dutyPhotoLimiter = new();
+    // v1.16：班级小站传旨限流（同一来源 IP 每分钟 20 条）。
+    private readonly PairAttemptLimiter _siteDecreeLimiter = new(20, TimeSpan.FromSeconds(60));
+    // v1.16 安全加固 H2：小站传旨的每会话限额（5 条/分钟、30 条/天）与待审核总量上限（50 条）。
+    private readonly ClassSiteDecreeLimiter _siteDecreeSessionLimiter = new();
+
+    /// <summary>v1.16 安全加固 H2：在线班级小站开关（返回 true 才允许 GET /site 与 POST /api/site/decree）；未注入时视为关闭（403）。</summary>
+    public Func<bool>? SiteOnlineEnabledProvider { get; set; }
+
+    /// <summary>v1.16 安全加固 H2：小站传旨开关（返回 true 才允许提交；还需在线小站已开启 + 有效登录会话 + 非只读角色 + 老师审核）。未注入时视为关闭。</summary>
+    public Func<bool>? SiteDecreeEnabledProvider { get; set; }
+
+    /// <summary>
+    /// v1.16：班级小站 HTML 提供器（AppServices 在创建 RemoteControlService 后注入：() =&gt; ClassSite.BuildHtml(online: true)）。
+    /// 每次 GET /site 都实时调用，保证在线版始终是当天的最新数据；未注入时 /site 返回 503 JSON。
+    /// </summary>
+    public Func<string>? SiteHtmlProvider { get; set; }
     private CancellationTokenSource? _cts;
     private int _port;
 
@@ -235,16 +255,18 @@ public sealed class RemoteControlService : IDisposable
         }).ToList();
     }
 
-    /// <summary>v1.12.1：主端发送消息；toAll=true 时发给所有人，否则只发给 recipientIds 指定的客户端。</summary>
-    public RemoteMessage SendOutgoingMessage(string text, string? attachmentPath, bool toAll, IReadOnlyCollection<string>? recipientIds)
+    /// <summary>v1.12.1：主端发送消息；toAll=true 时发给所有人，否则只发给 recipientIds 指定的客户端。
+    /// v1.16：新增可选 <paramref name="senderName"/>（发件人显示名，如“班主任”）；为空时保持旧行为显示“主端”。</summary>
+    public RemoteMessage SendOutgoingMessage(string text, string? attachmentPath, bool toAll, IReadOnlyCollection<string>? recipientIds, string senderName = "")
     {
-        if (toAll) return Messages.AddOutgoing(text, attachmentPath, toAll: true);
+        var from = (senderName ?? "").Trim();
+        if (toAll) return Messages.AddOutgoing(text, attachmentPath, toAll: true, senderName: from);
         var ids = (recipientIds ?? Array.Empty<string>())
             .Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()).Distinct(StringComparer.Ordinal).ToList();
         if (ids.Count == 0) throw new InvalidOperationException("请至少选择一个发送对象");
         var known = GetRecipients().ToDictionary(r => r.Id, r => r.Name, StringComparer.Ordinal);
         var names = ids.Select(id => known.TryGetValue(id, out var name) ? name : id).ToList();
-        return Messages.AddOutgoing(text, attachmentPath, toAll: false, recipientIds: ids, recipientNames: names);
+        return Messages.AddOutgoing(text, attachmentPath, toAll: false, recipientIds: ids, recipientNames: names, senderName: from);
     }
 
     public void RevokeAllSessions()
@@ -357,6 +379,19 @@ public sealed class RemoteControlService : IDisposable
             await WriteResponseAsync(stream, 204, "text/plain", Array.Empty<byte>());
             return;
         }
+        // v1.16：班级小站 —— 在线版首页（GET；默认关闭，需 OnlineSiteEnabled，未开启 403；访客可只读浏览，无需登录/配对；
+        // Host/Origin 校验沿用上方通用规则）与传旨（POST JSON；需两个开关、有效登录会话、非只读角色、限流 + 8KB 请求体上限；
+        // 提交后为待审核消息，不直接弹全屏）。
+        if (request.Method == "GET" && (path == "/site" || path == "/site/"))
+        {
+            await HandleSiteHtmlAsync(stream);
+            return;
+        }
+        if (request.Method == "POST" && path == "/api/site/decree")
+        {
+            await HandleSiteDecreeAsync(stream, request);
+            return;
+        }
         if (request.Method == "POST" && path == "/api/pair")
         {
             await HandlePairAsync(stream, request);
@@ -374,6 +409,11 @@ public sealed class RemoteControlService : IDisposable
         {
             await HandleActionAsync(stream, request);
             return;
+        }        // v1.16：值日拍照留档（学生 / 老师手机网页上传；只读账号拒绝）
+        if (path == "/api/duty/photo")
+        {
+            await HandleDutyPhotoAsync(stream, request);
+            return;
         }
         if (path.StartsWith("/api/messages", StringComparison.Ordinal) || path.StartsWith("/api/files", StringComparison.Ordinal))
         {
@@ -383,6 +423,84 @@ public sealed class RemoteControlService : IDisposable
         await WriteJsonAsync(stream, 404, new { ok = false, error = "未知请求" });
     }
 
+    // ---- v1.16：值日拍照留档（POST /api/duty/photo，JSON { name, data(base64) }；≤15MB/张，仅 jpg/png/webp） ----
+    // 防护：只读 403；限速：每会话 10 张/分钟、每 IP 30 张/分钟（429 + Retry-After）；留档目录总容量上限（507，不删除已有照片）。
+    private async Task HandleDutyPhotoAsync(NetworkStream stream, HttpRequest request)
+    {
+        if (request.Method != "POST")
+        {
+            await WriteJsonAsync(stream, 405, new { ok = false, error = "请使用 POST 上传值日照片" });
+            return;
+        }
+        if (request.TooLarge)
+        {
+            await WriteJsonAsync(stream, 413, new { ok = false, error = "照片过大：请求超过上限（单张 15MB），请压缩后再上传。", reason = "too_large" });
+            return;
+        }
+        var session = FindSession(request.Token);
+        if (session is null) { await WriteJsonAsync(stream, 401, new { ok = false, error = "未配对或登录已过期" }); return; }
+        session.LastSeen = DateTime.Now;
+        try
+        {
+            // v1.16 限速：永久密钥会话按 KeyId 计，普通会话按 token 计；IP 用真实来源（经中继时为 X-Forwarded-For 首跳）。
+            var sessionKey = session.HasPermanentKey ? "key:" + session.KeyId : "token:" + session.Token;
+            var ipKey = string.IsNullOrWhiteSpace(request.RateKey) ? "ip:?" : request.RateKey;
+            var limit = _dutyPhotoLimiter.TryAcquire(sessionKey, ipKey, DateTime.UtcNow);
+            if (!limit.Allowed)
+            {
+                await WriteJsonAsync(stream, 429, new { ok = false, error = limit.Message, reason = "rate_limited", retryAfter = limit.RetryAfterSeconds },
+                    new Dictionary<string, string> { ["Retry-After"] = limit.RetryAfterSeconds.ToString() });
+                return;
+            }
+
+            string? configuredDir = null;
+            var maxTotalMB = DutyPhotoStore.DefaultMaxTotalMB;
+            try
+            {
+                if (AppServices.IsInitialized)
+                {
+                    configuredDir = AppServices.Current.Settings.Current.DutyPhotoDirectory;
+                    maxTotalMB = AppServices.Current.Settings.Current.DutyPhotoMaxTotalMB;
+                }
+            }
+            catch { /* 取不到设置时用默认目录与默认容量上限 */ }
+            var json = Encoding.UTF8.GetString(request.Body);
+            var result = DutyPhotoStore.HandleUploadJson(session.Role, session.DisplayName, json, configuredDir, DateTime.Now, maxTotalMB);
+            if (result.Ok)
+            {
+                Log.Info($"值日照片已留档：{session.DisplayName}（{RemoteRoles.ToChinese(session.Role)}）→ {result.RelativePath}");
+                await WriteJsonAsync(stream, result.StatusCode, new
+                {
+                    ok = true,
+                    message = result.Message,
+                    path = result.RelativePath,
+                    name = result.RelativePath is null ? "" : Path.GetFileName(result.RelativePath),
+                    size = result.Size,
+                    format = result.Format,
+                    uploader = session.DisplayName
+                });
+            }
+            else
+            {
+                await WriteJsonAsync(stream, result.StatusCode, new
+                {
+                    ok = false,
+                    error = result.Message,
+                    reason = result.StatusCode == 413 ? "too_large"
+                        : result.StatusCode == 403 ? "forbidden"
+                        : result.StatusCode == 401 ? "unauthorized"
+                        : result.StatusCode == 429 ? "rate_limited"
+                        : result.StatusCode == 507 ? "storage_full"
+                        : "invalid"
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("值日照片上传处理失败：" + ex.Message);
+            await WriteJsonAsync(stream, 500, new { ok = false, error = "保存照片失败：服务器内部错误，请稍后重试。" });
+        }
+    }
     private async Task HandleMessageRouteAsync(NetworkStream stream, HttpRequest request)
     {
         var session = FindSession(request.Token);
@@ -401,7 +519,7 @@ public sealed class RemoteControlService : IDisposable
                     historyLimit = Messages.HistoryLimit,
                     messages = list.Select(m => new
                     {
-                        id = m.Id, direction = m.Direction, sender = m.Sender, senderId = m.SenderId, text = m.Text,
+                        id = m.Id, direction = m.Direction, sender = m.Sender, senderId = m.SenderId, senderName = m.SenderName ?? "", text = m.Text,
                         time = m.Time.ToString("yyyy-MM-dd HH:mm:ss"), attachmentId = m.AttachmentId,
                         attachmentName = m.AttachmentName, attachmentSize = m.AttachmentSize,
                         toAll = m.ToAll || (m.Direction == "out" && m.RecipientIds.Count == 0)
@@ -480,6 +598,132 @@ public sealed class RemoteControlService : IDisposable
         {
             await WriteJsonAsync(stream, 400, new { ok = false, error = ex.Message });
         }
+    }
+
+    // ---- v1.16：班级小站（GET /site）----
+    private async Task HandleSiteHtmlAsync(NetworkStream stream)
+    {
+        // v1.16 安全加固 H2：在线小站默认关闭；未开启时返回 403，不泄露任何班级数据（离线文件不受影响）。
+        if (!IsSiteOnlineEnabled())
+        {
+            await WriteSiteDisabledAsync(stream, ClassSiteDecree.OnlineDisabledMessage, "online_site_disabled");
+            return;
+        }
+        var provider = SiteHtmlProvider;
+        if (provider is null)
+        {
+            await WriteJsonAsync(stream, 503, new { ok = false, error = "班级小站尚未就绪，请稍后再试" });
+            return;
+        }
+        try
+        {
+            var html = provider() ?? "";
+            if (html.Length == 0)
+            {
+                await WriteJsonAsync(stream, 503, new { ok = false, error = "班级小站尚未就绪，请稍后再试" });
+                return;
+            }
+            await WriteResponseAsync(stream, 200, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("生成班级小站在线版失败：" + ex.Message);
+            await WriteJsonAsync(stream, 500, new { ok = false, error = "生成班级小站失败，请稍后再试" });
+        }
+    }
+
+    // ---- v1.16：班级小站传旨（POST /api/site/decree，JSON { sender, recipients[], text, clientId? }）----
+    // 生成一条主端“来信”：Sender = 发送人姓名，SenderId = classsite:<clientId>，正文 = “致：收件人…” + 换行 + 内容；
+    // 并写入可选字段 Recipients。消息进入 RemoteMessageStore 后会触发主端全屏传旨提醒（与手机远端来信同一队列）。
+    private async Task HandleSiteDecreeAsync(NetworkStream stream, HttpRequest request)
+    {
+        // v1.16 安全加固 H2：
+        //  1) 先看开关：在线小站未开启 → 403；小站传旨未开启 → 403；
+        //  2) 必须带有效远端会话令牌（X-ClassPilot-Token / ?token=，由 FindSession 校验）；缺失或过期 → 401；
+        //  3) 只读角色 → 403；
+        //  4) 限流：每 IP 20 条/分钟（沿用）+ 每会话 5 条/分钟、30 条/天 + 待审核满 50 条暂停接收；
+        //  5) 发送人一律取服务端会话的 DisplayName（忽略请求体里的 sender，不能自填/冒充）；
+        //  6) 生成 PendingReview=true、Source="classsite" 的来信：只进主端消息列表，不直接弹全屏，等老师审核通过后才提醒。
+        if (!IsSiteOnlineEnabled())
+        {
+            await WriteSiteDisabledAsync(stream, ClassSiteDecree.OnlineDisabledMessage, "online_site_disabled");
+            return;
+        }
+        if (!IsSiteDecreeEnabled())
+        {
+            await WriteSiteDisabledAsync(stream, ClassSiteDecree.DecreeDisabledMessage, "site_decree_disabled");
+            return;
+        }
+        var session = FindSession(request.Token);
+        if (session is null)
+        {
+            await WriteJsonAsync(stream, 401, new { ok = false, error = ClassSiteDecree.LoginRequiredMessage, reason = "login_required" });
+            return;
+        }
+        session.LastSeen = DateTime.Now;
+        if (!RemoteRoles.CanControl(session.Role))
+        {
+            await WriteJsonAsync(stream, 403, new { ok = false, error = ClassSiteDecree.ReadOnlyRoleMessage, reason = "readonly_role" });
+            return;
+        }
+        if (!_siteDecreeLimiter.TryAcquire(request.RateKey, DateTime.UtcNow))
+        {
+            await WriteJsonAsync(stream, 429, new { ok = false, error = "传旨太频繁啦，请稍后再试", reason = "rate_limited" },
+                new Dictionary<string, string> { ["Retry-After"] = "60" });
+            return;
+        }
+        if (!_siteDecreeSessionLimiter.TryAcquire(session.Token, DateTime.Now, out var sessionLimitError))
+        {
+            await WriteJsonAsync(stream, 429, new { ok = false, error = sessionLimitError, reason = "session_rate_limited" },
+                new Dictionary<string, string> { ["Retry-After"] = "60" });
+            return;
+        }
+        var parsed = ClassSiteDecree.TryParseJson(request.Body, out var error, requireSender: false);
+        if (parsed is null)
+        {
+            await WriteJsonAsync(stream, 400, new { ok = false, error = string.IsNullOrWhiteSpace(error) ? "传旨内容无效" : error });
+            return;
+        }
+        // 发送人只认服务端会话身份（请求体里的 sender/from 一律忽略，防止冒充老师）。
+        var decree = parsed.WithSender(session.DisplayName);
+        if (decree is null)
+        {
+            await WriteJsonAsync(stream, 400, new { ok = false, error = ClassSiteDecree.SessionIdentityMissingMessage });
+            return;
+        }
+        if (!ClassSiteDecreeLimiter.TryCheckPending(Messages.CountPendingReview(), out var pendingError))
+        {
+            await WriteJsonAsync(stream, 429, new { ok = false, error = pendingError, reason = "pending_review_full" });
+            return;
+        }
+        try
+        {
+            var msg = Messages.AddIncoming(decree.FormattedText, decree.Sender, senderId: decree.SenderId, recipients: decree.Recipients,
+                pendingReview: true, source: RemoteMessageStore.SourceClassSite);
+            Log.Info($"班级小站传旨已提交待审核：{decree.Sender} → {string.Join("、", decree.Recipients)}（#{msg.Id}）");
+            await WriteJsonAsync(stream, 200, new { ok = true, id = msg.Id, pending = true, recipients = decree.Recipients.Count, message = "传旨已提交，等待老师审核后送达" });
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存班级小站传旨失败：" + ex.Message);
+            await WriteJsonAsync(stream, 500, new { ok = false, error = "保存传旨失败，请稍后再试" });
+        }
+    }
+    private bool IsSiteOnlineEnabled()
+    {
+        try { return SiteOnlineEnabledProvider?.Invoke() == true; }
+        catch { return false; }
+    }
+
+    private bool IsSiteDecreeEnabled()
+    {
+        try { return SiteDecreeEnabledProvider?.Invoke() == true; }
+        catch { return false; }
+    }
+
+    private static async Task WriteSiteDisabledAsync(NetworkStream stream, string message, string reason)
+    {
+        await WriteJsonAsync(stream, 403, new { ok = false, error = message, reason });
     }
 
     private async Task HandlePairAsync(NetworkStream stream, HttpRequest request)
@@ -954,8 +1198,10 @@ public sealed class RemoteControlService : IDisposable
         {
             200 => "OK", 204 => "No Content", 400 => "Bad Request",
             401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
+            405 => "Method Not Allowed", 413 => "Payload Too Large",
             415 => "Unsupported Media Type", 429 => "Too Many Requests",
-            500 => "Internal Server Error", _ => "OK"
+            507 => "Insufficient Storage",
+            500 => "Internal Server Error", 503 => "Service Unavailable", _ => "OK"
         };
         var header = new StringBuilder()
             .Append("HTTP/1.1 ").Append(status).Append(' ').Append(reason).Append("\r\n")
@@ -1066,6 +1312,8 @@ internal sealed class HttpRequest
     public string Origin => Header("Origin") ?? "";
     public string ContentType => Header("Content-Type") ?? "";
     public byte[] Body { get; private init; } = Array.Empty<byte>();
+    /// <summary>v1.16：请求体超过该路径允许的上限（目前仅 /api/duty/photo 会置位，路由返回 413 JSON）。</summary>
+    public bool TooLarge { get; private init; }
 
     public bool HasQuery(string key, string value) => string.Equals(QueryValue(Query, key), value, StringComparison.OrdinalIgnoreCase);
     public string GetQuery(string key) => QueryValue(Query, key) ?? "";
@@ -1109,9 +1357,28 @@ internal sealed class HttpRequest
             if (colon <= 0) continue;
             headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
+        var token = headers.TryGetValue("X-ClassPilot-Token", out var headerToken0) ? headerToken0 : QueryValue(query, "token");
+        var limitIp = string.IsNullOrWhiteSpace(peerIp) ? "未知" : peerIp;
+        var limitForwarded = FirstForwardedIp(headers.TryGetValue("X-Forwarded-For", out var limitXff) ? limitXff : null);
+        var limitViaRelay = peerIsLoopback && limitForwarded is not null;
+        var limitRealIp = limitViaRelay ? limitForwarded! : limitIp;
         var length = 0;
         if (headers.TryGetValue("Content-Length", out var lenText)) int.TryParse(lenText, out length);
-        if (length < 0 || length > MaxBodyBytes) return null;
+        if (length < 0) return null;
+        // v1.16：/api/duty/photo 允许最多 MaxRequestBytes（21MB，容纳 15MB 图片的 Base64）；超过时交给路由返回 413 JSON。其他路径上限不变。
+        var isDutyPhoto = string.Equals(path, "/api/duty/photo", StringComparison.Ordinal);
+        var bodyLimit = isDutyPhoto ? DutyPhotoStore.MaxRequestBytes : MaxBodyBytes;
+        if (length > bodyLimit)
+        {
+            if (!isDutyPhoto) return null;
+            return new HttpRequest
+            {
+                Method = method, Path = path, Query = query, Token = token,
+                Headers = headers, TooLarge = true,
+                RemoteIp = limitViaRelay ? "经中继 · " + limitRealIp : limitRealIp,
+                RateKey = limitRealIp, ViaRelay = limitViaRelay
+            };
+        }
         var bodyStart = headerEnd + 4;
         var body = new byte[length];
         var already = all.Length - bodyStart;
@@ -1125,7 +1392,6 @@ internal sealed class HttpRequest
             offset += n;
             remaining -= n;
         }
-        var token = headers.TryGetValue("X-ClassPilot-Token", out var headerToken) ? headerToken : QueryValue(query, "token");
         // v1.15（R3）：默认用 TcpClient 的远端地址；只有连接来自本机回环（本机中继）时才信任 X-Forwarded-For，
         // 防止局域网设备伪造该头。经中继的请求在会话列表显示“经中继 · 真实 IP”。
         var normalizedPeer = string.IsNullOrWhiteSpace(peerIp) ? "未知" : peerIp;

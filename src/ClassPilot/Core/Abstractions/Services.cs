@@ -60,6 +60,12 @@ public interface IPickService
 
     /// <summary>当前抽签窗口时长（若课表可用则用当前课时长，否则用设置值）。</summary>
     TimeSpan CurrentWindow { get; }
+
+    /// <summary>v1.16：不重复轮转池——当前花名册本轮还剩多少人可抽（无名单/无学生时为 0）。</summary>
+    int CycleRemainingCount { get; }
+
+    /// <summary>v1.16：不重复轮转池——当前花名册当前轮次（从 1 开始；无名单/无学生时为 0）。</summary>
+    int CycleNumber { get; }
 }
 
 public interface ITimetableService
@@ -233,4 +239,10 @@ public interface IDutyService
 
     /// <summary>复制为文本（发班级群用；v1.4 不做打印）。</summary>
     string BuildCopyText(DateOnly date);
+
+    /// <summary>v1.16：放学后是否应自动弹出今日值日清单（仅放学后、当天有有效值日安排、且当天尚未自动弹过）。</summary>
+    bool ShouldAutoShowChecklist(DateOnly date, bool isAfterSchool);
+
+    /// <summary>v1.16：占用“今天已自动弹过值日清单”的标记；成功返回 true（调用方随后弹出清单）。</summary>
+    bool TryBeginChecklistAutoShow(DateOnly date);
 }

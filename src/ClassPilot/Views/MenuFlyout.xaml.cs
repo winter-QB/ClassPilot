@@ -500,6 +500,9 @@ public partial class MenuFlyout : Window
 
     private void OnDashboardClick(object sender, RoutedEventArgs e) => CloseThen(() => AppServices.Current.ShowDashboard());
 
+    // v1.16：教室大屏（仪表盘 Pro Max）。已打开时再次点击会聚焦/置顶（不误关）。
+    private void OnBigScreenClick(object sender, RoutedEventArgs e) => CloseThen(() => AppServices.Current.ShowBigScreen());
+
     private void OnChatClick(object sender, RoutedEventArgs e) => CloseThen(() => AppServices.Current.ShowChatWindow());
     private void OnAiCommandClick(object sender, RoutedEventArgs e) => CloseThen(() => AppServices.Current.ShowAiCommandWindow());
     private void OnRemoteMessagesClick(object sender, RoutedEventArgs e) => CloseThen(() => AppServices.Current.ShowRemoteMessagesWindow());

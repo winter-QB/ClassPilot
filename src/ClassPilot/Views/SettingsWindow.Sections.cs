@@ -128,6 +128,9 @@ public partial class SettingsWindow
                         ("两者", PickDisplayMode.Both)
                     }, s.PickDisplay, v => Settings.Update(x => x.PickDisplay = v))),
                 Divider(),
+                Row("不重复轮转池（一轮抽完再开）", "v1.16 默认开启：全班本轮每人只被抽到一次，抽完自动开启新一轮（气泡/大屏显示第几轮、本轮还剩几人）。关闭后回到旧的“同一个人至少间隔 4 次”抽签算法。",
+                    Toggle(s.PickRotationPoolEnabled, v => Settings.Update(x => x.PickRotationPoolEnabled = v))),
+                Divider(),
                 Row("抽签窗口跟随当前课节", "开启后，公平约束窗口使用当前这节课的真实时长（精确到秒）；关闭则使用“课堂”分区里的标准课时长度。",
                     Toggle(s.PickWindowFollowsCurrentPeriod, v => Settings.Update(x => x.PickWindowFollowsCurrentPeriod = v))),
                 Divider(),
@@ -1229,19 +1232,45 @@ public partial class SettingsWindow
         };
         addButton.Click += (_, _) => AddCountdownEvent();
 
+        // v1.16：一键全部显示 / 全部隐藏（只改各事件的“课表显示”，不改“启用”状态；数量不限）
+        var showAllButton = new Button
+        {
+            Content = "全部显示",
+            Style = StyleRes("SettingGhostButton"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(8, 8, 0, 0),
+            ToolTip = "把所有事件的“课表显示”都勾上（不会改动“启用”开关）"
+        };
+        showAllButton.Click += (_, _) => SetAllCountdownShowOnTimetable(true);
+
+        var hideAllButton = new Button
+        {
+            Content = "全部隐藏",
+            Style = StyleRes("SettingGhostButton"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(8, 8, 0, 0),
+            ToolTip = "把所有事件的“课表显示”都取消勾选（不会改动“启用”开关）"
+        };
+        hideAllButton.Click += (_, _) => SetAllCountdownShowOnTimetable(false);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(addButton);
+        actions.Children.Add(showAllButton);
+        actions.Children.Add(hideAllButton);
+
         var editor = new StackPanel();
         editor.Children.Add(_countdownListHost);
-        editor.Children.Add(addButton);
+        editor.Children.Add(actions);
 
         return SectionFrame("考试倒计时",
-            "考试/重要日期的 D-Day 倒计时：宠物常驻区与仪表盘会显示最近的启用事件。",
+            "考试/重要日期的 D-Day 倒计时：“启用”决定是否计入倒计时，“课表显示”决定是否列在课表展开形态下方；可同时勾选任意多个，每个事件一行。",
             Card(
-                Row("在宠物上常驻显示", "开启后，宠物常驻信息区显示最近一场考试/重要日期的 D-Day。",
+                Row("在宠物上常驻显示", "总开关：开启后，课表展开形态的重要日子区按事件自己的“课表显示”逐个列出（数量不限）；关闭后全部不显示。",
                     Toggle(s.ShowCountdownOnPet, v => Settings.Update(x => x.ShowCountdownOnPet = v)))
             ),
             Card(
                 FullRow("倒计时事件",
-                    "名称、日期、颜色和启用状态修改后立即保存；宠物只显示最近的启用事件，过期事件可以保留（显示“已过去”）或删除。",
+                    "名称、日期、颜色、启用、课表显示修改后立即保存。“启用”是倒计时开关，“课表显示”独立控制是否出现在课表展开形态；可任意多选或全不选，过期事件自动不再显示。",
                     editor)
             ));
     }
@@ -1270,11 +1299,14 @@ public partial class SettingsWindow
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // v1.16：新增独立的“课表显示”列（在“启用”右侧、“删除”左侧）
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         AddHeaderCell(header, "名称", 0, 150);
         AddHeaderCell(header, "目标日期", 1, 138);
         AddHeaderCell(header, "颜色", 2, 44);
         AddHeaderCell(header, "启用", 3, double.NaN);
+        AddHeaderCell(header, "课表显示", 4, double.NaN);
         _countdownListHost.Children.Add(header);
 
         foreach (var item in _countdownDraft)
@@ -1303,6 +1335,8 @@ public partial class SettingsWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // v1.16：“课表显示”列（独立于“启用”）+ 右侧“删除”列
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         // 名称
@@ -1371,6 +1405,24 @@ public partial class SettingsWindow
         Grid.SetColumn(enabled, 3);
         row.Children.Add(enabled);
 
+        // v1.16：课表显示（独立于“启用”；只有 启用 && 课表显示 && 未过期 的事件才会出现在课表展开形态）
+        var showOnTimetable = new CheckBox
+        {
+            IsChecked = item.ShowOnTimetable,
+            Content = "课表显示",
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 10, 0),
+            FontFamily = FontRegular,
+            FontSize = 12.5,
+            Foreground = TextPrimary,
+            ToolTip = "勾选后，该事件会单独占一行显示在课表展开形态下方（需同时“启用”且未过期）"
+        };
+        showOnTimetable.Checked += (_, _) => SetCountdownShowOnTimetable(item, true);
+        showOnTimetable.Unchecked += (_, _) => SetCountdownShowOnTimetable(item, false);
+        Grid.SetColumn(showOnTimetable, 4);
+        row.Children.Add(showOnTimetable);
+
         // 删除
         var delete = new Button
         {
@@ -1380,7 +1432,7 @@ public partial class SettingsWindow
             Margin = new Thickness(10, 0, 0, 0)
         };
         delete.Click += (_, _) => DeleteCountdownEvent(item);
-        Grid.SetColumn(delete, 4);
+        Grid.SetColumn(delete, 5);
         row.Children.Add(delete);
 
         return row;
@@ -1404,6 +1456,27 @@ public partial class SettingsWindow
         if (item.Enabled == value) return;
         item.Enabled = value;
         SaveCountdownDraft();
+    }
+
+    /// <summary>v1.16：独立切换“课表显示”（不影响启用/颜色/名称），保存后由 Settings.Changed 让课表即时刷新。</summary>
+    private void SetCountdownShowOnTimetable(CountdownEventItem item, bool value)
+    {
+        if (item.ShowOnTimetable == value) return;
+        item.ShowOnTimetable = value;
+        SaveCountdownDraft();
+    }
+
+    /// <summary>v1.16：一键全部显示/全部隐藏“课表显示”（数量不限，也不改动任何事件的启用状态）。</summary>
+    private void SetAllCountdownShowOnTimetable(bool value)
+    {
+        Guard("批量设置课表显示", () =>
+        {
+            if (_countdownDraft.Count == 0) return;
+            if (_countdownDraft.All(e => e.ShowOnTimetable == value)) return;
+            foreach (var ev in _countdownDraft) ev.ShowOnTimetable = value;
+            SaveCountdownDraft();
+            RebuildCountdownList();
+        });
     }
 
     private void SaveCountdownDraft()
@@ -1431,6 +1504,7 @@ public partial class SettingsWindow
                 Name = "新考试",
                 Date = DateOnly.FromDateTime(DateTime.Now).AddDays(30),
                 Enabled = true,
+                ShowOnTimetable = true, // v1.16：新事件默认在课表展开形态显示（用户可随时取消勾选）
                 Color = "#FF6B6B"
             };
             _countdownDraft.Add(item);
@@ -1463,18 +1537,19 @@ public partial class SettingsWindow
             LineHeight = 22,
             Foreground = TextSecondary,
             TextWrapping = TextWrapping.Wrap,
-            Text = "• 备份包含：设置、花名册、课表、临时换课、值日/单双周、抽签历史、宠物养成、远程永久授权密码\n" +
+            Text = "• 一键备份包含：设置、花名册（含生日）、课表、临时换课、值日/单双周、抽签历史、宠物养成、远程永久授权密码、小站作业/设置、老师名单与纪念日、生日庆祝计划、大屏时段设置、定时传旨与模板、抽签轮转进度\n" +
                    "• 备份文件是 .classpilot（本质是 zip），可以拷到 U 盘/网盘，换电脑或重装后恢复\n" +
-                   "• 恢复只会用备份包内包含的白名单数据文件（设置/花名册/课表/临时换课/值日/抽签历史/宠物养成/远程永久授权密码）覆盖当前对应文件，其余文件保留；建议先“导出备份”一份当前数据\n" +
+                   "• 值日留档照片不在 .classpilot 一键备份内：默认保存在数据目录的 duty-photos 文件夹（如改过保存目录则以设置为准）；用下方「完整备份」可随数据目录一起迁移默认目录中的照片\n" +
+                   "• 恢复只会用备份包内包含的白名单数据文件（设置/花名册/课表/临时换课/值日/抽签历史/宠物养成/远程永久授权密码/小站作业与设置/老师名单与纪念日/生日庆祝计划/大屏时段设置/定时传旨与模板/抽签轮转进度）覆盖当前对应文件，其余文件保留；建议先“导出备份”一份当前数据\n" +
                    "• 备份可能包含永久授权密钥、AI API Key 等敏感信息，请妥善保管，不要发给不可信的人\n" +
                    "• 恢复后请立即重启ClassPilot；重启前不要再改设置，避免旧数据写回覆盖备份\n" +
                    $"• 数据目录：{AppPaths.Root}"
         };
 
         return SectionFrame("备份与恢复",
-            "一键备份全部本地数据（设置/花名册/课表/抽签历史/养成），重装或换电脑后可一键恢复。",
+            "一键备份常用本地数据（设置/花名册/课表/值日/抽签/小站等，不含值日留档照片），重装或换电脑后可一键恢复。",
             Card(
-                Row("导出备份", "选择保存位置，把当前全部数据打包成一个 .classpilot 备份文件。",
+                Row("导出备份", "选择保存位置，把白名单内的常用数据打包成一个 .classpilot 备份文件（不含值日留档照片与 AI 模型）。",
                     ActionButton("导出备份…", OnExportBackup, primary: true)),
                 Divider(),
                 Row("从备份恢复", "先预览备份信息（时间/版本/名单数/课表），确认后只覆盖备份包内的白名单数据文件，其余文件保留；恢复后需要重启ClassPilot生效。",
@@ -1505,7 +1580,7 @@ public partial class SettingsWindow
                     LineHeight = 22,
                     Foreground = TextSecondary,
                     TextWrapping = TextWrapping.Wrap,
-                    Text = "• 完整备份包含：安装目录里的全部程序文件（ClassPilot.exe、卸载程序、鸿蒙字体、VC++ 运行库）+ 数据目录里的全部内容（设置、花名册、课表、值日、窗口位置、AI 设置等）\n" +
+                    Text = "• 完整备份包含：安装目录里的全部程序文件（ClassPilot.exe、卸载程序、鸿蒙字体、VC++ 运行库）+ 数据目录里的全部内容（设置、花名册、课表、值日、值日留档照片 duty-photos、窗口位置、AI 设置、小站、老师名单、生日庆祝、大屏设置、定时传旨等）\n" +
                            "• 换电脑：把 zip 拷过去 → 解压 → 进入 Restore 文件夹 → 双击「一键恢复ClassPilot.bat」，会自动装字体、建快捷方式、恢复数据并启动\n" +
                            "• 恢复脚本不会删除旧数据：本机已有ClassPilot/数据会先改名备份（带时间戳）\n" +
                            "• 同一个 zip 也可以在本机恢复\n" +
@@ -1654,7 +1729,7 @@ public partial class SettingsWindow
                 $"花名册：{info.RosterCount} 份（{info.StudentCount} 人）\n" +
                 $"课表：{(info.HasTimetable ? "有" : "无")}　设置：{(info.HasSettings ? "有" : "无")}\n" +
                 $"文件大小：{FormatFileSize(size)}\n\n" +
-                "恢复只会覆盖备份包内包含的白名单数据文件（设置/花名册/课表/临时换课/值日/抽签历史/宠物养成/远程永久授权密码），其余文件保留。\n\n" +
+                "恢复只会覆盖备份包内包含的白名单数据文件（设置/花名册/课表/临时换课/值日/抽签历史/宠物养成/远程永久授权密码/小站作业与设置/老师名单与纪念日/生日庆祝计划/大屏时段设置/定时传旨与模板/抽签轮转进度），其余文件保留；值日留档照片不在 .classpilot 备份内。\n\n" +
                 "⚠ 备份可能包含永久授权密钥、AI API Key 等敏感信息，请确认来源可信并妥善保管备份文件，不要发给不可信的人。\n\n" +
                 "确定继续恢复吗？";
             var confirm = MessageBox.Show(text, "恢复备份", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
@@ -2053,8 +2128,123 @@ public partial class SettingsWindow
             LineHeight = 20
         };
 
+        // v1.16：值日留档照片目录（手机网页上传的值日照片保存位置）
+        var photoDirPanel = new StackPanel { MaxWidth = 560 };
+        void AddPhotoDirText()
+        {
+            var configured = Settings.Current.DutyPhotoDirectory;
+            var resolved = ClassPilot.Core.Duty.DutyPhotoStore.ResolveDirectory(configured);
+            photoDirPanel.Children.Add(new TextBlock
+            {
+                Text = resolved + (string.IsNullOrWhiteSpace(configured) ? "（默认）" : ""),
+                FontFamily = FontRegular,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimary,
+                TextWrapping = TextWrapping.Wrap
+            });
+            photoDirPanel.Children.Add(new TextBlock
+            {
+                Text = "按日期建立子目录（如 2026-12-26/123045_张三_值日.jpg）；修改后新上传的照片保存到新目录，已保存的照片不会移动。",
+                FontFamily = FontRegular,
+                FontSize = 11.5,
+                Foreground = TextTertiary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+        }
+        AddPhotoDirText();
+        var photoDirButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var changePhotoDirButton = new Button { Content = "更改…", Style = StyleRes("SettingGhostButton") };
+        changePhotoDirButton.Click += (_, _) => Guard("选择值日留档照片目录", () =>
+        {
+            var current = ClassPilot.Core.Duty.DutyPhotoStore.ResolveDirectory(Settings.Current.DutyPhotoDirectory);
+            var dialog = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "选择值日留档照片保存目录",
+                Multiselect = false
+            };
+            try { if (Directory.Exists(current)) dialog.InitialDirectory = current; } catch { /* ignore */ }
+            if (dialog.ShowDialog() != true) return;
+            var picked = (dialog.FolderName ?? "").Trim();
+            if (picked.Length == 0) return;
+            Settings.Update(x => x.DutyPhotoDirectory = picked);
+            RebuildSection("duty");
+        });
+        var resetPhotoDirButton = new Button { Content = "恢复默认", Style = StyleRes("SettingGhostButton"), Margin = new Thickness(8, 0, 0, 0) };
+        resetPhotoDirButton.Click += (_, _) => Guard("恢复默认值日留档照片目录", () =>
+        {
+            Settings.Update(x => x.DutyPhotoDirectory = "");
+            RebuildSection("duty");
+        });
+        var openPhotoDirButton = new Button { Content = "打开目录", Style = StyleRes("SettingGhostButton"), Margin = new Thickness(8, 0, 0, 0) };
+        openPhotoDirButton.Click += (_, _) => Guard("打开值日留档照片目录", () =>
+        {
+            var dir = ClassPilot.Core.Duty.DutyPhotoStore.ResolveDirectory(Settings.Current.DutyPhotoDirectory);
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        });
+        photoDirButtons.Children.Add(changePhotoDirButton);
+        photoDirButtons.Children.Add(resetPhotoDirButton);
+        photoDirButtons.Children.Add(openPhotoDirButton);
+        photoDirPanel.Children.Add(photoDirButtons);
+
+        // v1.16：留档目录总容量上限（MB）——达到上限后拒绝新上传（507），不删除已有照片
+        var photoMaxPanel = new StackPanel { MaxWidth = 560 };
+        var photoMaxBox = new TextBox
+        {
+            Text = ClassPilot.Core.Duty.DutyPhotoStore.NormalizeMaxTotalMB(Settings.Current.DutyPhotoMaxTotalMB).ToString(),
+            Width = 96,
+            Style = StyleRes("Input.TextBox"),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        var photoMaxHint = new TextBlock
+        {
+            Text = "MB（100–20480，默认 2048）",
+            FontFamily = FontRegular,
+            FontSize = 11.5,
+            Foreground = TextTertiary,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+        var photoMaxRow = new StackPanel { Orientation = Orientation.Horizontal };
+        photoMaxRow.Children.Add(photoMaxBox);
+        photoMaxRow.Children.Add(photoMaxHint);
+        photoMaxPanel.Children.Add(photoMaxRow);
+        photoMaxPanel.Children.Add(new TextBlock
+        {
+            Text = "上传前会统计留档目录的总大小（含全部文件）；达到上限后新上传会被拒绝（HTTP 507），已有照片不会被自动删除。可在值日窗口「缺值 · 替值与留档」页手动清理旧照片。",
+            FontFamily = FontRegular,
+            FontSize = 11.5,
+            Foreground = TextTertiary,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        void CommitPhotoMax()
+        {
+            var raw = (photoMaxBox.Text ?? "").Trim();
+            if (!int.TryParse(raw, out var mb))
+            {
+                photoMaxBox.Text = ClassPilot.Core.Duty.DutyPhotoStore.NormalizeMaxTotalMB(Settings.Current.DutyPhotoMaxTotalMB).ToString();
+                return;
+            }
+            var clamped = ClassPilot.Core.Duty.DutyPhotoStore.NormalizeMaxTotalMB(mb);
+            Settings.Update(x => x.DutyPhotoMaxTotalMB = clamped);
+            RebuildSection("duty");
+        }
+        var savePhotoMaxButton = new Button { Content = "保存上限", Style = StyleRes("SettingGhostButton"), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        savePhotoMaxButton.Click += (_, _) => Guard("修改留档容量上限", CommitPhotoMax);
+        photoMaxBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            Guard("修改留档容量上限", CommitPhotoMax);
+            e.Handled = true;
+        };
+        photoMaxPanel.Children.Add(savePhotoMaxButton);
+
         var windowButtons = ButtonRow(
             ActionButton("打开值日与轮值", () => AppServices.Current.ShowDutyWindow(), primary: true),
+            ActionButton("打开今日值日清单", () => AppServices.Current.ShowDutyChecklistWindow()),
             ActionButton("重新运行配置向导", OnRunDutyWizard));
 
         return SectionFrame("值日与轮值",
@@ -2093,8 +2283,16 @@ public partial class SettingsWindow
                     "值日/换周/交接气泡提醒（默认关闭；开启后按提醒设置弹宠物气泡，不抢焦点、不挡 PPT）。",
                     Toggle(cfg.Reminders.Enabled, v => UpdateDutyConfig(c => c.Reminders.Enabled = v))),
                 Divider(),
+                Row("值日留档照片目录",
+                    "学生/老师手机网页「值日拍照留档」上传的照片保存在班级电脑的这个目录（留空 = 默认 %APPDATA%\\ClassPilot\\duty-photos）。每分钟最多上传 10 张/会话、30 张/IP；达到容量上限后拒绝新上传（不删除已有照片）。",
+                    photoDirPanel),
+                Divider(),
+                Row("留档容量上限（MB）",
+                    "留档目录允许占用的总空间（100–20480 MB，默认 2048 MB）；上传前统计目录总大小，达到上限后返回 507 并提示清理旧照片或调大上限。",
+                    photoMaxPanel),
+                Divider(),
                 Row("窗口与向导",
-                    "查看本周安排、岗位与分组、班委/课代表、历史打卡；或重新运行首次配置向导。",
+                    "查看本周安排、岗位与分组、班委/课代表、历史打卡；打开今日值日清单；或重新运行首次配置向导。",
                     windowButtons)
             ),
             Card(FullRow("说明", null, helpText)));
@@ -2152,9 +2350,9 @@ public partial class SettingsWindow
                     ButtonRow(ActionButton("打开支持页面", () => new DonateWindow { Owner = this }.ShowDialog(), primary: true)))
             ),
             Card(
-                FullRow("收款码配置",
-                    "支持页会显示微信/支付宝收款码。作者可以把收款码放到数据目录的 donate 文件夹（wechat.png / alipay.png），或随程序内置到 Assets/Donate。",
-                    ButtonRow(ActionButton("打开捐赠文件夹", OpenDonateFolder)))
+                FullRow("支持页素材（可选，可忽略）",
+                    "“打开支持页面”里的微信/支付宝收款码、留言和配图默认使用程序内置素材，一般不需要改动。只有想换成自己的内容时，才需要往捐赠素材文件夹里放文件：wechat.png / alipay.png（收款码图片）、message.txt（自定义留言），其他图片会作为支持页配图显示。文件夹为空时自动使用内置素材，对软件功能没有任何影响。",
+                    ButtonRow(ActionButton("打开捐赠素材文件夹", () => DonateWindow.OpenDonateFolder(this))))
             ),
             Card(
                 FullRow("开源精神",
@@ -2170,17 +2368,6 @@ public partial class SettingsWindow
             ));
     }
 
-    private void OpenDonateFolder()
-    {
-        try
-        {
-            var dir = System.IO.Path.Combine(AppPaths.Root, "donate");
-            System.IO.Directory.CreateDirectory(dir);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = dir, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"打开失败：{ex.Message}", "支持 ClassPilot", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
+    /// <summary>v1.16：与支持页共用 DonateWindow.OpenDonateFolder（确保 %APPDATA%\ClassPilot\donate 存在并带说明文件，再打开）。</summary>
+    private void OpenDonateFolder() => DonateWindow.OpenDonateFolder(this);
 }

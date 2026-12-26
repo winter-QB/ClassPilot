@@ -12,6 +12,8 @@ public sealed class RemoteMessage
     public string Sender { get; set; } = "";
     /// <summary>发送该消息的远端客户端稳定 ID；主端发出的消息为空。</summary>
     public string SenderId { get; set; } = "";
+    /// <summary>v1.16：发件人显示名（如“班主任”）。仅主端发出的消息使用；为空时沿用旧显示“主端”。旧 JSON 没有该字段时为空。</summary>
+    public string SenderName { get; set; } = "";
     public string Text { get; set; } = "";
     public DateTime Time { get; set; } = DateTime.Now;
     /// <summary>是否发送给所有人。旧版没有该字段的主端消息按“所有人”兼容。</summary>
@@ -19,6 +21,14 @@ public sealed class RemoteMessage
     /// <summary>定向发送对象的远端客户端 ID 列表；为空且 ToAll=false 的旧主端消息视为所有人。</summary>
     public List<string> RecipientIds { get; set; } = new();
     public List<string> RecipientNames { get; set; } = new();
+    /// <summary>v1.16：班级小站传旨的收件人显示名（仅 direction=in 的小站传旨使用；不参与远端可见性判断）。旧数据没有该字段时为空列表。</summary>
+    public List<string> Recipients { get; set; } = new();
+    /// <summary>v1.16 安全加固：是否待老师审核（小站传旨默认 pendingReview=true，不直接进全屏传旨队列，也不下发给远端客户端）。旧数据无该字段 → false。</summary>
+    public bool PendingReview { get; set; }
+    /// <summary>v1.16 安全加固：待审核传旨被老师忽略后置 true（保留在列表里显示“已忽略”，不再提醒）。旧数据 → false。</summary>
+    public bool Ignored { get; set; }
+    /// <summary>v1.16：消息来源（如 "classsite" 表示班级小站传旨）；旧数据/普通远端消息为空字符串。</summary>
+    public string Source { get; set; } = "";
     public string AttachmentId { get; set; } = "";
     public string AttachmentName { get; set; } = "";
     public long AttachmentSize { get; set; }
@@ -141,12 +151,17 @@ public sealed class RemoteMessageStore
     {
         var id = clientId ?? "";
         lock (_gate)
-            return _messages.Where(m => m.Id > afterId && (IsVisibleToClient(m, id) || (includeAllIncoming && m.Direction == "in")))
+            // v1.16 安全加固 H2：待审核 / 已忽略的消息只留在主端，任何远端客户端（包括老师中继 includeAllIncoming）都不可见；
+            // 审核通过后才按原有可见性规则下发。
+            return _messages.Where(m => m.Id > afterId && !m.PendingReview && !m.Ignored
+                                        && (IsVisibleToClient(m, id) || (includeAllIncoming && m.Direction == "in")))
                 .OrderBy(m => m.Id).Take(Math.Clamp(limit, 1, 500)).ToList();
     }
 
     public static bool IsVisibleToClient(RemoteMessage message, string? clientId)
     {
+        // v1.16 安全加固：待审核 / 已忽略的消息只留在主端列表，不下发给手机网页或远端客户端。
+        if (message.PendingReview || message.Ignored) return false;
         var id = clientId ?? "";
         if (message.Direction == "out")
         {
@@ -163,7 +178,7 @@ public sealed class RemoteMessageStore
         return false;
     }
 
-    public RemoteMessage AddIncoming(string text, string sender, string? attachmentFile = null, string attachmentName = "", string contentType = "", string senderId = "")
+    public RemoteMessage AddIncoming(string text, string sender, string? attachmentFile = null, string attachmentName = "", string contentType = "", string senderId = "", IEnumerable<string>? recipients = null, bool pendingReview = false, string source = "")
     {
         RemoteMessage msg;
         var pendingDeletes = new List<string>();
@@ -173,6 +188,8 @@ public sealed class RemoteMessageStore
             {
                 Id = _nextId++, Direction = "in", Sender = sender ?? "远端", Text = text ?? "", Time = DateTime.Now,
                 SenderId = senderId ?? "",
+                Recipients = (recipients ?? Array.Empty<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.Ordinal).Take(60).ToList(),
+                PendingReview = pendingReview, Source = source ?? "",
                 AttachmentName = attachmentName ?? "", ContentType = contentType ?? ""
             };
             if (!string.IsNullOrWhiteSpace(attachmentFile) && File.Exists(attachmentFile))
@@ -193,8 +210,73 @@ public sealed class RemoteMessageStore
         return msg;
     }
 
+    // ================= v1.16 安全加固：待审核小站传旨（不直接触发全屏提醒） =================
+
+    public const string SourceClassSite = "classsite";
+
+    /// <summary>
+    /// 新消息到达时是否应进入主端全屏传旨提醒队列：仅“主端收到的来信”、且不是待审核、也不是已忽略的消息。
+    /// 待审核的小站传旨仍会持久化进入消息列表，但绝不弹全屏/响铃/朗读（AppServices 的 MessageAdded 处理器据此过滤）。
+    /// </summary>
+    public static bool ShouldRaiseDecreeAlert(RemoteMessage? message)
+        => message is not null
+           && string.Equals(message.Direction, "in", StringComparison.Ordinal)
+           && !message.PendingReview
+           && !message.Ignored;
+
+    /// <summary>审核通过的小站传旨长期保留：历史条数裁剪时跳过这些消息（待审核/已忽略的仍可被正常裁剪）。</summary>
+    public static bool IsPinnedForRetention(RemoteMessage? message)
+        => message is not null
+           && string.Equals(message.Direction, "in", StringComparison.Ordinal)
+           && string.Equals(message.Source, SourceClassSite, StringComparison.Ordinal)
+           && !message.PendingReview
+           && !message.Ignored;
+
+    /// <summary>当前待审核（小站传旨）条数。</summary>
+    public int CountPendingReview()
+    {
+        lock (_gate) return _messages.Count(m => m.PendingReview);
+    }
+
+    /// <summary>当前待审核的小站传旨（按 id 升序）。</summary>
+    public IReadOnlyList<RemoteMessage> GetPendingReview()
+    {
+        lock (_gate) return _messages.Where(m => m.PendingReview).OrderBy(m => m.Id).ToList();
+    }
+
+    /// <summary>
+    /// 老师“通过并全屏传旨”：清除待审核标记并落盘，返回该消息（找不到/已处理返回 null）。
+    /// 不触发 MessageAdded 事件；由 AppServices.ApprovePendingDecree 负责把它放进全屏传旨队列（复用 ShowNextRemoteAlert）。
+    /// 通过后该消息由 IsPinnedForRetention 长期保留。
+    /// </summary>
+    public RemoteMessage? ApprovePendingReview(long id)
+    {
+        lock (_gate)
+        {
+            var message = _messages.FirstOrDefault(m => m.Id == id && m.PendingReview);
+            if (message is null) return null;
+            message.PendingReview = false;
+            message.Ignored = false;
+            Save();
+            return message;
+        }
+    }
+
+    /// <summary>老师“忽略”：标记已忽略并落盘（保留在列表里显示“已忽略”，不提醒、不下发远端）。找不到/已处理返回 false。</summary>
+    public bool IgnorePendingReview(long id)
+    {
+        lock (_gate)
+        {
+            var message = _messages.FirstOrDefault(m => m.Id == id && m.PendingReview);
+            if (message is null) return false;
+            message.PendingReview = false;
+            message.Ignored = true;
+            Save();
+            return true;
+        }
+    }
     public RemoteMessage AddOutgoing(string text, string? attachmentPath = null, string sender = "主端", bool toAll = true,
-        IEnumerable<string>? recipientIds = null, IEnumerable<string>? recipientNames = null)
+        IEnumerable<string>? recipientIds = null, IEnumerable<string>? recipientNames = null, string senderName = "")
     {
         RemoteMessage msg;
         var pendingDeletes = new List<string>();
@@ -202,7 +284,7 @@ public sealed class RemoteMessageStore
         {
             msg = new RemoteMessage
             {
-                Id = _nextId++, Direction = "out", Sender = sender, Text = text ?? "", Time = DateTime.Now, ToAll = toAll
+                Id = _nextId++, Direction = "out", Sender = sender, SenderName = senderName ?? "", Text = text ?? "", Time = DateTime.Now, ToAll = toAll
             };
             if (!toAll)
             {
@@ -342,8 +424,11 @@ public sealed class RemoteMessageStore
     {
         while (_messages.Count > _historyLimit)
         {
-            var old = _messages[0];
-            _messages.RemoveAt(0);
+            // v1.16：审核通过的小站传旨长期保留，裁剪时跳过；其余消息仍按原规则顶掉最早一条。
+            var index = _messages.FindIndex(m => !IsPinnedForRetention(m));
+            if (index < 0) break;
+            var old = _messages[index];
+            _messages.RemoveAt(index);
             if (!string.IsNullOrEmpty(old.AttachmentId))
             {
                 try

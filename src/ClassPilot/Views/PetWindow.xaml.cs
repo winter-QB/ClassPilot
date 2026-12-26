@@ -65,6 +65,7 @@ public partial class PetWindow : Window
     private bool _focusHidesPet;
 
     private TimetablePanelWindow? _timetablePanel;
+    private bool _startupLayoutLogged;
 
     public PetWindow()
     {
@@ -395,6 +396,7 @@ public partial class PetWindow : Window
             }
 
             ApplyLayout();
+            EnsurePetBodyVisible("启动");
             _snapshot = GetLiveSnapshot();
             EvaluateClassFocus();
 
@@ -458,8 +460,9 @@ public partial class PetWindow : Window
     private void InitializePosition()
     {
         var settings = Settings;
-        _rightMargin = Math.Clamp(settings.PetRightMargin, 0, 4000);
-        _bottomMargin = Math.Clamp(settings.PetBottomMargin, 0, 4000);
+        // v1.16：旧版 DPI 换算回归/手改配置可能留下 NaN、负数或超大边距；启动时统一清洗，再由 ApplyLayout 夹回工作区。
+        _rightMargin = NativeMethods.SanitizeMarginDip(settings.PetRightMargin);
+        _bottomMargin = NativeMethods.SanitizeMarginDip(settings.PetBottomMargin);
     }
 
     private void SubscribeServices()
@@ -651,11 +654,19 @@ public partial class PetWindow : Window
             else
             {
                 // 右边距/下边距为 DIP（相对宠物所在屏工作区右/下边）；首次默认 0,0 → 主屏右下角，与原行为一致。
-                var (left, top) = NativeMethods.ComputeWindowDipFromMargins(
-                    _petRightInWindow, _petBottomInWindow, _rightMargin, _bottomMargin,
-                    work.PhysLeft, work.PhysTop, work.PhysRight, work.PhysBottom, work.ScaleX, work.ScaleY);
+                // v1.16：边距先清洗（NaN/超大/旧 DPI 语义写坏的值），位置再夹回目标显示器工作区，旧配置启动也不会跑到屏外。
+                var (left, top) = NativeMethods.ComputePetWindowDipPosition(
+                    _petRightInWindow, _petBottomInWindow, _rightMargin, _bottomMargin, work);
                 Left = Math.Round(left);
                 Top = Math.Round(top);
+            }
+            if (!_startupLayoutLogged)
+            {
+                _startupLayoutLogged = true;
+                var hwndDiag = new WindowInteropHelper(this).Handle;
+                var hasRect = NativeMethods.TryGetWindowRect(hwndDiag, out var rectDiag);
+                var wpfDpi = VisualTreeHelper.GetDpi(this);
+                Log.Info($"宠物窗定位：工作区物理=({work.PhysLeft},{work.PhysTop})-({work.PhysRight},{work.PhysBottom})@{work.ScaleX:0.##}x，DIP=({work.DipLeft:0.#},{work.DipTop:0.#})-({work.DipRight:0.#},{work.DipBottom:0.#})；窗口={windowW:0.#}x{windowH:0.#} DIP=({Left:0.#},{Top:0.#})；窗口DPI={wpfDpi.DpiScaleX:0.##}；物理矩形={(hasRect ? $"{rectDiag.Left},{rectDiag.Top}-{rectDiag.Right},{rectDiag.Bottom}" : "n/a")}；边距=({_rightMargin:0.#},{_bottomMargin:0.#})");
             }
         }
         catch (Exception ex)
@@ -722,8 +733,50 @@ public partial class PetWindow : Window
     private void OnSystemParametersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not ("WorkArea" or "PrimaryScreenWidth" or "PrimaryScreenHeight")) return;
-        try { ApplyLayout(); }
+        try
+        {
+            ApplyLayout();
+            EnsurePetBodyVisible("屏幕工作区变化");
+        }
         catch (Exception ex) { Log.Error("响应屏幕尺寸变化失败", ex); }
+    }
+
+    /// <summary>
+    /// v1.16 兜底：用 Win32 读取窗口真实物理矩形，确认宠物主体完整落在所在显示器工作区内；不在则用物理坐标直接搬回。
+    /// 正常路径下 ApplyLayout 的 DIP 计算（ComputePetWindowDipPosition）已保证可见，这里防御个别系统/时机下
+    /// WPF 窗口 DPI 与显示器 DPI 不一致导致再次溢出。收边把手、专注隐藏（1x1）与拖拽中不处理。
+    /// </summary>
+    private void EnsurePetBodyVisible(string reason)
+    {
+        try
+        {
+            if (!_initialized || _dragging) return;
+            if (_petCollapsedToEdge || Settings.HidePet || _focusHidesPet) return;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero || !NativeMethods.TryGetWindowRect(hwnd, out var rect)) return;
+            if (!NativeMethods.TryGetMonitorWorkAreaAtWindow(hwnd, out var work) || !work.IsValid) return;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var sx = dpi.DpiScaleX > 0.01 ? dpi.DpiScaleX : 1;
+            var sy = dpi.DpiScaleY > 0.01 ? dpi.DpiScaleY : 1;
+            var bodyW = _petRightInWindow * sx;
+            var bodyH = _petBottomInWindow * sy;
+            const double tol = 2.0;
+            var inside = rect.Left >= work.PhysLeft - tol && rect.Top >= work.PhysTop - tol
+                && rect.Left + bodyW <= work.PhysRight + tol && rect.Top + bodyH <= work.PhysBottom + tol;
+            if (inside) return;
+            var (clampedLeft, clampedTop) = NativeMethods.ClampWindowPhysicalPosition(
+                rect.Left, rect.Top, bodyW, bodyH, work);
+            var x = (int)Math.Round(clampedLeft);
+            var y = (int)Math.Round(clampedTop);
+            if (Math.Abs(x - rect.Left) <= 1 && Math.Abs(y - rect.Top) <= 1) return;
+            NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            Log.Warn($"宠物窗物理位置越界（{reason}）：rect=({rect.Left},{rect.Top})-({rect.Right},{rect.Bottom})，工作区=({work.PhysLeft},{work.PhysTop})-({work.PhysRight},{work.PhysBottom})，已夹回 ({x},{y})");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"校验宠物窗可见性失败：{ex.Message}");
+        }
     }
 
     private void PersistPosition()

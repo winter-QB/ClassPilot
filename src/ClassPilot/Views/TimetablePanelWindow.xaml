@@ -70,6 +70,10 @@
                         <TextBlock x:Name="FoldedTempBadge" Text="今日临时时间表" Margin="0,0,0,3" Visibility="Collapsed"
                                    FontFamily="{StaticResource Font.Medium}" FontSize="9.5"
                                    Foreground="#317FFF" TextTrimming="CharacterEllipsis" />
+                        <!-- v1.16：今天有学生/老师过生日时的折叠态小标记 -->
+                        <TextBlock x:Name="FoldedBirthdayBadge" Text="" Margin="0,0,0,3" Visibility="Collapsed"
+                                   FontFamily="{StaticResource Font.Medium}" FontSize="9.5"
+                                   Foreground="#D6336C" TextTrimming="CharacterEllipsis" />
                         <Grid>
                             <TextBlock x:Name="FoldedLabel" Text="下节"
                                        FontFamily="{StaticResource Font.Medium}" FontSize="10.5"

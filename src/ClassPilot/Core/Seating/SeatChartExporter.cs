@@ -4,7 +4,11 @@ using System.Xml;
 
 namespace ClassPilot.Core.Seating;
 
-/// <summary>座位表 XLSX 导出：A4 横向、讲台在上/下、姓名随方向旋转 180°、过道留空、左右护法位。</summary>
+/// <summary>
+/// 座位表 XLSX 导出：A4 横向、过道留空、左右护法位。
+/// v1.16：讲台在下方（PodiumAtBottom）改为把整张座位表旋转 180°——讲台行、学生行、列顺序、护法列、过道列全部镜像，
+/// 学生与讲台的相对位置保持不变；所有单元格文字始终正向（不再设置任何文字旋转角度）。
+/// </summary>
 public static class SeatChartExporter
 {
     private const string NsMain = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -39,42 +43,51 @@ public static class SeatChartExporter
         var rightOffset = matrixCol;         // 0-based start for right guardians
         var totalCols = matrixCol + rightCount;
 
-        // 行：讲台行 + 主座位行。先构造成“讲台在上”的序列，再按需要翻转。
+        // 行：讲台行 + 主座位行。先在“讲台在上”的坐标系里排好，再按需要整体旋转 180°（行、列同时镜像）。
         var podiumRowCount = Math.Max(1, maxGuardianRows);
         var bodyRowCount = cfg.RowCount;
         var totalRows = podiumRowCount + bodyRowCount;
 
-        int PodiumRow(int i) => cfg.PodiumAtBottom ? bodyRowCount + i : i;
-        int SeatRow(int rowIndexFromPodium) =>
-            cfg.PodiumAtBottom ? bodyRowCount - 1 - rowIndexFromPodium : podiumRowCount + rowIndexFromPodium;
+        // v1.16：整表 180° 旋转 = 物理行 r → totalRows-1-r、物理列 c → totalCols-1-c。
+        // 例：讲台在上时 7 列 6 排共 42 人（#1 在左上角 A2、#42 在右下角 G7）；倒转后 #42 在左上角 A1、#1 在右下角 G6、讲台在最底行——
+        // 与用户示例 课表倒转样式示例.xlsx 的 Sheet2 一致（学生在讲台前的相对位置不变，文字不旋转）。
+        int MapRow(int normalRow) => SeatChartLogic.MapDisplayRow(normalRow, totalRows, cfg.PodiumAtBottom);
+        int MapCol(int normalCol) => SeatChartLogic.MapDisplayCol(normalCol, totalCols, cfg.PodiumAtBottom);
 
         var cells = new Dictionary<(int Row, int Col), string>();
         var cellStyles = new Dictionary<(int Row, int Col), int>();
         var merges = new List<string>();
 
-        // 讲台文字（合并主座位区）
-        cells[(PodiumRow(0), centerFirstCol - 1)] = "讲 台";
-        cellStyles[(PodiumRow(0), centerFirstCol - 1)] = 1;
-        if (podiumRowCount > 1)
-            merges.Add($"{ColName(centerFirstCol)}{PodiumRow(0) + 1}:{ColName(centerLastCol)}{PodiumRow(0) + podiumRowCount}");
-        else
-            merges.Add($"{ColName(centerFirstCol)}{PodiumRow(0) + 1}:{ColName(centerLastCol)}{PodiumRow(0) + 1}");
+        // 讲台：正常坐标系占据行 [0, podiumRowCount-1]、列 [leftOffset, matrixCol-1]；映射后取左上/右下角组成合并区域。
+        var podiumRowA = MapRow(0);
+        var podiumRowB = MapRow(podiumRowCount - 1);
+        var podiumColA = MapCol(centerFirstCol - 1);
+        var podiumColB = MapCol(centerLastCol - 1);
+        var podiumTop = Math.Min(podiumRowA, podiumRowB);
+        var podiumBottom = Math.Max(podiumRowA, podiumRowB);
+        var podiumLeft = Math.Min(podiumColA, podiumColB);
+        var podiumRight = Math.Max(podiumColA, podiumColB);
+        cells[(podiumTop, podiumLeft)] = "讲 台";
+        cellStyles[(podiumTop, podiumLeft)] = 1;
+        merges.Add($"{ColName(podiumLeft + 1)}{podiumTop + 1}:{ColName(podiumRight + 1)}{podiumBottom + 1}");
 
-        // 左右护法位
+        // 左右护法位（随整表一起旋转：讲台在下时左护法列移到纸张右侧、右护法列移到纸张左侧，槽位行同步镜像）
         for (var s = 0; s < maxGuardianRows; s++)
         {
-            var row = PodiumRow(s);
+            var row = MapRow(s);
             if (s < leftCount)
             {
                 var g = SeatChartLogic.FindGuardian(cfg, "left", s);
-                cells[(row, s)] = SeatName(g);
-                if (!string.IsNullOrWhiteSpace(SeatName(g))) cellStyles[(row, s)] = cfg.PodiumAtBottom ? 3 : 2;
+                var col = MapCol(s);
+                cells[(row, col)] = SeatName(g);
+                if (!string.IsNullOrWhiteSpace(SeatName(g))) cellStyles[(row, col)] = 2;
             }
             if (s < rightCount)
             {
                 var g = SeatChartLogic.FindGuardian(cfg, "right", s);
-                cells[(row, rightOffset + s)] = SeatName(g);
-                if (!string.IsNullOrWhiteSpace(SeatName(g))) cellStyles[(row, rightOffset + s)] = cfg.PodiumAtBottom ? 3 : 2;
+                var col = MapCol(rightOffset + s);
+                cells[(row, col)] = SeatName(g);
+                if (!string.IsNullOrWhiteSpace(SeatName(g))) cellStyles[(row, col)] = 2;
             }
         }
 
@@ -86,25 +99,29 @@ public static class SeatChartExporter
                 var s = SeatChartLogic.FindSeat(cfg, col, row);
                 var text = SeatName(s);
                 if (string.IsNullOrWhiteSpace(text)) continue;
-                var r = SeatRow(row);
-                var c = seatMatrixCols[col];
+                var r = MapRow(podiumRowCount + row);
+                var c = MapCol(seatMatrixCols[col]);
                 cells[(r, c)] = text;
-                cellStyles[(r, c)] = cfg.PodiumAtBottom ? 3 : 2;
+                cellStyles[(r, c)] = 2;
             }
         }
 
-        var colWidths = new Dictionary<int, double>();
+        // 列宽：先在正常坐标系按“护法列 11 / 主座位列 15 / 过道列 3”算好，倒转时整列镜像（过道、护法列跟着换位置）。
+        var normalWidths = new double[totalCols];
         for (var c = 0; c < totalCols; c++)
         {
             var isGuardian = (hasGuardian && c < leftOffset) || (hasGuardian && c >= rightOffset);
-            colWidths[c] = isGuardian ? 11 : 15;
+            normalWidths[c] = isGuardian ? 11 : 15;
         }
         // 过道列窄一点
         for (var c = 0; c < totalCols; c++)
         {
             if (!seatMatrixCols.Contains(c) && !(hasGuardian && (c < leftOffset || c >= rightOffset)))
-                colWidths[c] = 3;
+                normalWidths[c] = 3;
         }
+        var colWidths = new Dictionary<int, double>();
+        for (var c = 0; c < totalCols; c++)
+            colWidths[c] = normalWidths[MapCol(c)];
 
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
@@ -119,8 +136,7 @@ public static class SeatChartExporter
         for (var r = 0; r < totalRows; r++)
         {
             // 按讲台的实际物理行位置判断行高：PodiumAtBottom 时讲台行在末尾，不能按“前 N 行/后 N 行”猜。
-            var podiumFirstRow = PodiumRow(0);
-            var isPodium = r >= podiumFirstRow && r < podiumFirstRow + podiumRowCount;
+            var isPodium = r >= podiumTop && r <= podiumBottom;
             rowHeights[r] = isPodium ? 42 : 50;
         }
         for (var r = 0; r < totalRows; r++)
@@ -227,11 +243,10 @@ public static class SeatChartExporter
         "<borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border>" +
         "<border><left style=\"thin\"><color rgb=\"FF9AA7B8\"/></left><right style=\"thin\"><color rgb=\"FF9AA7B8\"/></right><top style=\"thin\"><color rgb=\"FF9AA7B8\"/></top><bottom style=\"thin\"><color rgb=\"FF9AA7B8\"/></bottom></border></borders>" +
         "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
-        "<cellXfs count=\"5\">" +
+        "<cellXfs count=\"4\">" +
         "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>" +
         "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"1\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>" +
         "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>" +
-        "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" textRotation=\"180\" wrapText=\"1\"/></xf>" +
         "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>" +
         "</cellXfs>" +
         "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>" +

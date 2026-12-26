@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="和 ClassPilot聊聊 - ClassPilot"
-        Width="780" Height="720" MinWidth="560" MinHeight="460"
+        Width="800" Height="760" MinWidth="600" MinHeight="540"
         WindowStartupLocation="CenterScreen"
         Background="#F3F6FB"
         FontFamily="{StaticResource Font.Regular}"
@@ -13,7 +13,7 @@
         <DataTemplate x:Key="ChatBubbleTemplate">
             <Grid Margin="0,3">
                 <Border x:Name="Bubble"
-                        MaxWidth="540"
+                        MaxWidth="560"
                         HorizontalAlignment="Left"
                         Background="White"
                         BorderBrush="#E5E9F2"
@@ -88,10 +88,37 @@
             <Setter Property="Padding" Value="14,7" />
             <Setter Property="FontSize" Value="12" />
         </Style>
+
+        <!-- v1.16：本地模型 / API Key 分段切换（选中态由代码设为品牌蓝底白字） -->
+        <Style x:Key="ProviderTab" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource Font.Regular}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="#EEF2F8" />
+            <Setter Property="Foreground" Value="#3A4658" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="9"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="16,14,16,12">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -111,6 +138,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <!-- ClassPilot头像：方形雾蓝小方块 + 两只圆点眼睛 -->
@@ -128,24 +156,70 @@
                                    FontSize="16" Foreground="#1F2329" />
                         <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#9AA3AF" Margin="8,0,0,0"
                                  VerticalAlignment="Center" />
-                        <TextBlock x:Name="StatusText" Text="未安装模型" FontSize="12" Foreground="#6B7280"
-                                   Margin="6,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StatusText" Text="正在检查 AI 来源…" FontSize="12" Foreground="#6B7280"
+                                   Margin="6,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <TextBlock x:Name="ModelInfoText" Text="本地离线运行，聊天记录只保存在内存"
-                               FontSize="11" Foreground="#9AA3AF" Margin="0,3,0,0" />
+                               FontSize="11" Foreground="#9AA3AF" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
                 <Button Grid.Column="2" x:Name="ManageButton" Content="模型管理"
                         Style="{StaticResource GhostButton}" VerticalAlignment="Center"
                         Click="OnManageModelsClick" />
-                <Button Grid.Column="3" x:Name="ClearButton" Content="清空对话"
+                <Button Grid.Column="3" x:Name="ApiSettingsButton" Content="AI 服务设置"
+                        Style="{StaticResource GhostButton}" VerticalAlignment="Center" Margin="8,0,0,0"
+                        Click="OnApiSettingsClick" />
+                <Button Grid.Column="4" x:Name="ClearButton" Content="清空对话"
                         Style="{StaticResource GhostButton}" VerticalAlignment="Center" Margin="8,0,0,0"
                         Click="OnClearClick" />
             </Grid>
         </Border>
 
-        <!-- ============ 未安装 / 加载中 提示条 ============ -->
-        <Border Grid.Row="1" x:Name="BannerPanel" Background="#FFF8E8" BorderBrush="#FFD9A0"
+        <!-- ============ v1.16：聊天提供方切换（本地模型 / API Key） ============ -->
+        <Border Grid.Row="1" x:Name="ProviderBar" Background="White" CornerRadius="12" Padding="14,10" Margin="0,10,0,0">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="聊天使用" FontSize="12" Foreground="#6B7280"
+                               VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <Button Grid.Column="1" x:Name="LocalTabButton" Content="本地模型" Style="{StaticResource ProviderTab}"
+                            Click="OnLocalModeClick" ToolTip="使用本地 GGUF 模型：全部在本地运行，聊天记录不落盘" />
+                    <Button Grid.Column="2" x:Name="ApiTabButton" Content="API Key" Style="{StaticResource ProviderTab}"
+                            Margin="8,0,0,0" Click="OnApiModeClick" ToolTip="使用你自己的 API Key，通过 OpenAI 兼容接口发送聊天内容" />
+                    <TextBlock Grid.Column="3" x:Name="ProviderSummaryText" Text="当前：检查中…" FontSize="12"
+                               Foreground="#3A4658" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,8,0"
+                               TextTrimming="CharacterEllipsis" />
+                    <Button Grid.Column="4" x:Name="LoadLocalButton" Content="加载本地模型" Style="{StaticResource GhostButton}"
+                            Visibility="Collapsed" VerticalAlignment="Center" Click="OnLoadLocalClick" />
+                </Grid>
+                <Border x:Name="ProviderNoticePanel" Background="#FFF8E8" BorderBrush="#FFD9A0" BorderThickness="1"
+                        CornerRadius="8" Padding="10,8" Margin="0,8,0,0" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" x:Name="ProviderNoticeText" Text="" FontSize="12" Foreground="#8A5A00"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <Button x:Name="NoticePrimaryButton" Content="打开" Style="{StaticResource Button.Form}"
+                                    Padding="12,5" FontSize="12" Click="OnNoticePrimaryClick" />
+                            <Button x:Name="NoticeSecondaryButton" Content="添加 API Key" Style="{StaticResource GhostButton}"
+                                    Margin="6,0,0,0" Click="OnNoticeSecondaryClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- ============ 本地模型加载中 / 加载失败 提示条 ============ -->
+        <Border Grid.Row="2" x:Name="BannerPanel" Background="#FFF8E8" BorderBrush="#FFD9A0"
                 BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,10,0,0"
                 Visibility="Collapsed">
             <Grid>
@@ -162,7 +236,7 @@
         </Border>
 
         <!-- ============ 消息列表 ============ -->
-        <Border Grid.Row="2" Background="Transparent" Margin="0,10,0,0">
+        <Border Grid.Row="3" Background="Transparent" Margin="0,10,0,0">
             <Grid>
                 <ScrollViewer x:Name="MessageScroll" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled" Padding="2,2,8,2">
@@ -175,7 +249,7 @@
                     </ItemsControl>
                 </ScrollViewer>
 
-                <!-- 空状态 -->
+                <!-- 空状态：可用时显示问候；两者都不可用时显示「下载模型 / 添加 API Key」两个入口 -->
                 <StackPanel x:Name="EmptyPanel" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Margin="0,20,0,40">
                     <Border Width="66" Height="66" CornerRadius="18" Background="#8FB6F2"
@@ -185,20 +259,30 @@
                             <Ellipse Width="8" Height="8" Fill="#231F20" Canvas.Left="41" Canvas.Top="30" />
                         </Canvas>
                     </Border>
-                    <TextBlock Text="和 ClassPilot聊聊吧" FontFamily="{StaticResource Font.Medium}" FontSize="18"
+                    <TextBlock x:Name="EmptyTitleText" Text="和 ClassPilot聊聊吧" FontFamily="{StaticResource Font.Medium}" FontSize="18"
                                Foreground="#1F2329" HorizontalAlignment="Center" Margin="0,14,0,0" />
-                    <TextBlock Text="问问课堂、作业、作息，或者只是课间随便说两句。"
-                               FontSize="12" Foreground="#8A93A3" HorizontalAlignment="Center"
-                               Margin="0,6,0,0" />
-                    <TextBlock Text="Enter 发送，Shift+Enter 换行"
+                    <TextBlock x:Name="EmptySubText" Text="问问课堂、作业、作息，或者只是课间随便说两句。"
+                               FontSize="12" Foreground="#8A93A3" HorizontalAlignment="Center" TextWrapping="Wrap"
+                               TextAlignment="Center" MaxWidth="460" Margin="0,6,0,0" />
+                    <TextBlock x:Name="EmptyHintText" Text="Enter 发送，Shift+Enter 换行"
                                FontSize="11" Foreground="#A6AEBB" HorizontalAlignment="Center"
                                Margin="0,4,0,0" />
+                    <StackPanel x:Name="EmptyActionsPanel" Orientation="Horizontal" HorizontalAlignment="Center"
+                                Margin="0,16,0,0" Visibility="Collapsed">
+                        <Button x:Name="EmptyDownloadButton" Content="下载模型" Style="{StaticResource Button.Form}"
+                                Padding="20,9" Click="OnDownloadModelClick" />
+                        <Button x:Name="EmptyApiKeyButton" Content="添加 API Key" Style="{StaticResource Button.FormGhost}"
+                                Padding="20,9" Margin="10,0,0,0" Click="OnApiSettingsClick" />
+                    </StackPanel>
+                    <TextBlock x:Name="EmptyActionHint" Text="本地模型全部在本地运行；API Key 模式会把聊天内容发送给你选择的厂商。"
+                               FontSize="11" Foreground="#8A93A3" Margin="0,10,0,0" Visibility="Collapsed"
+                               HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" />
                 </StackPanel>
             </Grid>
         </Border>
 
         <!-- ============ 快捷开场白 ============ -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,8" x:Name="QuickPanel">
+        <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,8,0,8" x:Name="QuickPanel">
             <Button Style="{StaticResource QuickChip}" Content="今天上课好困，怎么提神？"
                     Tag="今天上课好困，怎么提神？" Click="OnQuickPromptClick" />
             <Button Style="{StaticResource QuickChip}" Content="帮我出个记单词的小办法"
@@ -208,7 +292,7 @@
         </StackPanel>
 
         <!-- ============ 输入区 ============ -->
-        <Border Grid.Row="4" Background="White" CornerRadius="14" Padding="12,10">
+        <Border Grid.Row="5" Background="White" CornerRadius="14" Padding="12,10">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="12" ShadowDepth="2" Direction="270" Opacity="0.06" Color="#1F2329" />
             </Border.Effect>
@@ -246,7 +330,7 @@
         </Border>
 
         <!-- ============ 底部状态 ============ -->
-        <Grid Grid.Row="5" Margin="2,8,2,0">
+        <Grid Grid.Row="6" Margin="2,8,2,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

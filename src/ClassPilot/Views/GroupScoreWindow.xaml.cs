@@ -156,6 +156,7 @@ public partial class GroupScoreWindow : Window
             var plus = new Button
             {
                 Content = new TextBlock { Text = "+1", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = 15 },
+                Style = Application.Current?.TryFindResource("Button.Blue") as Style,
                 Width = 68, Height = 36, Background = Brand, BorderThickness = new Thickness(0)
             };
             var minus = new Button

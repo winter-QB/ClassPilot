@@ -82,6 +82,8 @@
                            FontSize="12.5" Foreground="{StaticResource Brush.TextSecondary}" Margin="0,4,0,0" />
             </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+                <Button x:Name="ChecklistButton" Content="打开今日值日清单" Style="{StaticResource Button.FormGhost}"
+                        Padding="14,7" Margin="0,0,10,0" Click="OnOpenChecklistClick" />
                 <Button x:Name="CopyButton" Content="复制本周文本" Style="{StaticResource Button.FormGhost}"
                         Padding="14,7" Margin="0,0,10,0" Click="OnCopyWeekTextClick" />
                 <Button x:Name="WizardButton" Content="配置向导" Style="{StaticResource Button.Form}"
@@ -119,6 +121,12 @@
             <TabItem Header="历史与打卡" Style="{StaticResource DutyTab}">
                 <ScrollViewer x:Name="HistoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
                     <StackPanel x:Name="HistoryHost" />
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="缺值 · 替值与留档" Style="{StaticResource DutyTab}">
+                <ScrollViewer x:Name="RecordsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
+                    <StackPanel x:Name="RecordsHost" />
                 </ScrollViewer>
             </TabItem>
         </TabControl>

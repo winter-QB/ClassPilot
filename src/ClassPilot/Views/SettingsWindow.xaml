@@ -283,6 +283,9 @@
                     <ListBoxItem Content="计时与音效" Tag="timer" />
                     <ListBoxItem Content="提示预览" Tag="preview" />
                     <ListBoxItem Content="备份与恢复" Tag="backup" />
+                    <ListBoxItem Content="生日与纪念日" Tag="celebrations" />
+                    <ListBoxItem Content="大屏模式" Tag="bigscreen" />
+                    <ListBoxItem Content="班级小站" Tag="classsite" />
                     <ListBoxItem Content="支持开发" Tag="support" />
                 </ListBox>
 

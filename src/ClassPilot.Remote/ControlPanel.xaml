@@ -44,7 +44,7 @@
                                 <ComboBoxItem Content="气泡提醒" />
                                 <ComboBoxItem Content="全屏霸屏" />
                             </ComboBox>
-                            <Button Content="发送传旨" Margin="14,0,0,0" Padding="16,4" Background="#317FFF" Foreground="White" BorderThickness="0" Click="OnSendDecreeClick" />
+                            <Button Content="发送传旨" Margin="14,0,0,0" Padding="16,4" Style="{StaticResource BlueButton}" Background="#317FFF" Foreground="White" BorderThickness="0" Click="OnSendDecreeClick" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

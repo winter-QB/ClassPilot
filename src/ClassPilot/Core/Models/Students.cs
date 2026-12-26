@@ -9,6 +9,8 @@ public sealed class Student
     /// <summary>课堂积分（抽中答题/老师奖励等，本地统计）。</summary>
     public int Points { get; set; }
     public string? Note { get; set; }
+    /// <summary>v1.16：可选生日。规范值 "MM-dd"（无年份，每年提醒）或 "yyyy-MM-dd"（有年份）；空 = 未填写。</summary>
+    public string? Birthday { get; set; }
 
     public bool HasId => !string.IsNullOrWhiteSpace(Id);
     public bool HasName => !string.IsNullOrWhiteSpace(Name);
@@ -20,7 +22,7 @@ public sealed class Student
     public string DisplayName => HasName ? Name.Trim() : Id.Trim();
     public string DisplayId => HasId ? Id.Trim() : "—";
 
-    public Student Clone() => new() { Id = Id, Name = Name, Score = Score, Points = Points, Note = Note };
+    public Student Clone() => new() { Id = Id, Name = Name, Score = Score, Points = Points, Note = Note, Birthday = Birthday };
 
     public override string ToString() => HasId && HasName ? $"{Id} {Name}" : DisplayName;
 }

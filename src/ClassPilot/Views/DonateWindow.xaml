@@ -84,12 +84,13 @@
             </StackPanel>
 
             <TextBlock x:Name="MissingHint" Margin="0,10,0,0" FontSize="11.5" Foreground="#8A94A6" TextWrapping="Wrap"
-                       Text="如果这里没有收款码：作者还没有配置。可以把 wechat.png / alipay.png 放进捐赠文件夹后重新打开本窗口。" />
+                       Text="如果这里没有收款码：把微信收款码命名为 wechat.png、支付宝收款码命名为 alipay.png，放进“捐赠素材文件夹”后重新打开本窗口即可显示（文件夹为空时使用程序内置收款码）。" />
             <TextBlock Margin="0,8,0,0" FontSize="11.5" Foreground="#8A94A6" TextWrapping="Wrap"
                        Text="捐赠完全自愿，金额随意；请确认收款方名称后再支付。ClassPilot 不会记录或校验任何支付信息。" />
 
             <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-                <Button Content="打开捐赠文件夹" Margin="0,0,10,0" Click="OnOpenFolder"
+                <Button Content="打开捐赠素材文件夹" Margin="0,0,10,0" Click="OnOpenFolder"
+                        ToolTip="查看或放置支持页使用的收款码图片（wechat.png / alipay.png）、留言（message.txt）和配图"
                         Style="{StaticResource Donate.Ghost}" />
                 <Button Content="关闭" Click="OnClose"
                         Style="{StaticResource Donate.Primary}" />

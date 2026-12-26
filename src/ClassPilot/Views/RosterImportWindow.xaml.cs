@@ -158,6 +158,7 @@ public partial class RosterImportWindow : Window
             IdColumnCombo.Items.Clear();
             NameColumnCombo.Items.Clear();
             ScoreColumnCombo.Items.Clear();
+            BirthdayColumnCombo.Items.Clear();
         }
         finally
         {
@@ -205,6 +206,7 @@ public partial class RosterImportWindow : Window
             FillColumnCombo(IdColumnCombo, labels, analysis.IdColumn);
             FillColumnCombo(NameColumnCombo, labels, analysis.NameColumn);
             FillColumnCombo(ScoreColumnCombo, labels, analysis.ScoreColumn);
+            FillColumnCombo(BirthdayColumnCombo, labels, analysis.BirthdayColumn);
         }
         finally
         {
@@ -229,6 +231,7 @@ public partial class RosterImportWindow : Window
             FillColumnCombo(IdColumnCombo, labels, analysis.IdColumn);
             FillColumnCombo(NameColumnCombo, labels, analysis.NameColumn);
             FillColumnCombo(ScoreColumnCombo, labels, analysis.ScoreColumn);
+            FillColumnCombo(BirthdayColumnCombo, labels, analysis.BirthdayColumn);
         }
         finally
         {
@@ -281,7 +284,7 @@ public partial class RosterImportWindow : Window
             sb.AppendLine("列（从0开始）：" + string.Join(" | ", labels.Select((x, i) => $"{i}:{x}")));
             foreach (var row in rows)
                 sb.AppendLine("样例：" + string.Join(" | ", row));
-            const string system = "你是花名册导入助手。根据表头和样例判断哪列是学号、姓名、成绩。只输出 JSON：{\"id\":整数或null,\"name\":整数或null,\"score\":整数或null,\"reply\":\"一句中文\"}。列号从0开始。";
+            const string system = "你是花名册导入助手。根据表头和样例判断哪列是学号、姓名、成绩、生日。只输出 JSON：{\"id\":整数或null,\"name\":整数或null,\"score\":整数或null,\"birthday\":整数或null,\"reply\":\"一句中文\"}。列号从0开始。";
             var raw = await _aiCommand.CompleteAsync(system, sb.ToString(), 128, 0.1, cts.Token);
             if (!ReferenceEquals(_sheet, sheet))
             {
@@ -306,10 +309,12 @@ public partial class RosterImportWindow : Window
                 return null;
             }
             var id = ReadIndex("id"); var name = ReadIndex("name"); var score = ReadIndex("score");
+            var birthday = ReadIndex("birthday");
             _suppressEvents = true;
             if (id is { } i1 && i1 >= 0 && i1 < labels.Count) IdColumnCombo.SelectedIndex = i1 + 1;
             if (name is { } i2 && i2 >= 0 && i2 < labels.Count) NameColumnCombo.SelectedIndex = i2 + 1;
             if (score is { } i3 && i3 >= 0 && i3 < labels.Count) ScoreColumnCombo.SelectedIndex = i3 + 1;
+            if (birthday is { } i4 && i4 >= 0 && i4 < labels.Count) BirthdayColumnCombo.SelectedIndex = i4 + 1;
             _suppressEvents = false;
             RefreshSampleGrid();
             UpdateHint();
@@ -369,6 +374,7 @@ public partial class RosterImportWindow : Window
         var idColumn = ReadColumnIndex(IdColumnCombo);
         var nameColumn = ReadColumnIndex(NameColumnCombo);
         var scoreColumn = ReadColumnIndex(ScoreColumnCombo);
+        var birthdayColumn = ReadColumnIndex(BirthdayColumnCombo);
 
         var table = new DataTable();
         for (var c = 0; c < columnCount; c++) table.Columns.Add("C" + c, typeof(string));
@@ -386,6 +392,7 @@ public partial class RosterImportWindow : Window
             if (c == idColumn) header = "★ 学号";
             else if (c == nameColumn) header = "★ 姓名";
             else if (c == scoreColumn) header = "★ 成绩";
+            else if (c == birthdayColumn) header = "★ 生日";
             if (header.Length > 20) header = header[..20] + "…";
 
             SampleGrid.Columns.Add(new DataGridTextColumn
@@ -414,6 +421,7 @@ public partial class RosterImportWindow : Window
         var idColumn = ReadColumnIndex(IdColumnCombo);
         var nameColumn = ReadColumnIndex(NameColumnCombo);
         var scoreColumn = ReadColumnIndex(ScoreColumnCombo);
+        var birthdayColumn = ReadColumnIndex(BirthdayColumnCombo);
         var headerRow = GetSelectedHeaderRow();
 
         var start = headerRow >= 0 ? headerRow + 1 : 0;
@@ -433,6 +441,7 @@ public partial class RosterImportWindow : Window
         if (nameColumn is { } n) parts.Add($"姓名 = 第 {n + 1} 列");
         if (idColumn is { } i) parts.Add($"学号 = 第 {i + 1} 列");
         if (scoreColumn is { } s) parts.Add($"成绩 = 第 {s + 1} 列");
+        if (birthdayColumn is { } b) parts.Add($"生日 = 第 {b + 1} 列");
         HintText.Text = $"已识别：{string.Join("，", parts)}；预计 {dataRowCount} 行数据（空行与重复项自动跳过）。";
     }
 
@@ -485,7 +494,8 @@ public partial class RosterImportWindow : Window
             HeaderRow = GetSelectedHeaderRow(),
             IdColumn = idColumn,
             NameColumn = nameColumn,
-            ScoreColumn = ReadColumnIndex(ScoreColumnCombo)
+            ScoreColumn = ReadColumnIndex(ScoreColumnCombo),
+            BirthdayColumn = ReadColumnIndex(BirthdayColumnCombo)
         };
 
         try

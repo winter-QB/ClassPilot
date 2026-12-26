@@ -279,6 +279,8 @@
                                                 Binding="{Binding Name, UpdateSourceTrigger=LostFocus}" />
                             <DataGridTextColumn Header="成绩" Width="120"
                                                 Binding="{Binding Score, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
+                            <DataGridTextColumn Header="生日（可选）" Width="125"
+                                                Binding="{Binding Birthday, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
                             <DataGridTextColumn Header="积分" Width="90" IsReadOnly="True"
                                                 Binding="{Binding Points, Mode=OneWay}" />
                         </DataGrid.Columns>
@@ -312,7 +314,7 @@
 
         <!-- 底部提示 -->
         <Grid Grid.Row="2" Margin="24,0,24,14">
-            <TextBlock Text="提示：双击“学号 / 姓名 / 成绩”单元格即可直接修改，改完点“保存修改”落盘；点选表格中的学生后可用“＋1 分 / －1 分”记课堂积分。"
+            <TextBlock Text="提示：双击“学号 / 姓名 / 成绩 / 生日”单元格即可直接修改（生日填 2008-09-01 或 09-01 均可），改完点“保存修改”落盘；点选表格中的学生后可用“＋1 分 / －1 分”记课堂积分。"
                        FontSize="11" Foreground="#9AA3AF" TextTrimming="CharacterEllipsis" />
         </Grid>
     </Grid>

@@ -39,6 +39,8 @@ public partial class WizardChoiceWindow : Window
                 Background = isPrimary ? new SolidColorBrush(Color.FromRgb(0x31, 0x7F, 0xFF)) : new SolidColorBrush(Color.FromRgb(0xF1, 0xF4, 0xFA)),
                 BorderThickness = new Thickness(0)
             };
+            // v1.16 蓝底白字：主选项用蓝按钮模板（悬浮/按下/禁用全程白字）；浅灰次选项保持默认模板（不要赋 Style=null，否则会丢掉主题样式）。
+            if (isPrimary) button.Style = Application.Current?.TryFindResource("Button.Blue") as Style;
             button.Click += (_, _) => { SelectedIndex = index; DialogResult = true; };
             OptionsPanel.Children.Add(button);
         }

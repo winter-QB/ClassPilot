@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using ClassPilot.Core.Community;
 using ClassPilot.Core.IO;
 
 namespace ClassPilot.Core.Rosters;
@@ -9,7 +10,9 @@ public enum RosterColumnKind
     Unknown = 0,
     StudentId = 1,
     Name = 2,
-    Score = 3
+    Score = 3,
+    /// <summary>v1.16：生日列（出生日期/生日等）。</summary>
+    Birthday = 4
 }
 
 /// <summary>单个工作表的自动识别结果（导入窗口展示/校验用）。</summary>
@@ -24,6 +27,8 @@ public sealed class RosterSheetAnalysis
     public int? IdColumn { get; init; }
     public int? NameColumn { get; init; }
     public int? ScoreColumn { get; init; }
+    /// <summary>v1.16：识别出的生日列（可选，无则 null）。</summary>
+    public int? BirthdayColumn { get; init; }
 
     /// <summary>识别出的数据行数（不含表头、不含空行）。</summary>
     public int DataRowCount { get; init; }
@@ -67,6 +72,12 @@ public static class RosterImportAnalyzer
     private static readonly string[] ScoreWords =
     {
         "成绩", "分数", "得分", "总分", "score", "grade", "point", "分"
+    };
+
+    /// <summary>v1.16：生日/出生日期表头同义词（匹配前同样会去掉空白、括号与标点并转小写）。</summary>
+    private static readonly string[] BirthdayWords =
+    {
+        "生日", "出生日期", "出生年月日", "出生年月", "出生日", "birthday", "birthdate", "birth", "dateofbirth", "dob"
     };
 
     /// <summary>成绩表头里可出现在任意位置的强关键词（“分”单独处理，避免“分组/分层”误判）。</summary>
@@ -216,6 +227,7 @@ public static class RosterImportAnalyzer
         // 精确匹配顺序：学号 → 成绩 → 姓名。
         // “学生成绩/学生分数”这类包含“学生”的列必须先命中成绩，否则会被泛化的“学生”抢成姓名列。
         if (IdWords.Any(w => h == w)) return RosterColumnKind.StudentId;
+        if (BirthdayWords.Any(w => h == w)) return RosterColumnKind.Birthday;
         if (ScoreWords.Any(w => h == w)) return RosterColumnKind.Score;
         if (NameWords.Any(w => h == w)) return RosterColumnKind.Name;
 
@@ -223,6 +235,7 @@ public static class RosterImportAnalyzer
         // 最后才把包含“姓名/名字/学生”的列当姓名。
         if (IdWords.Any(w => w.Length >= 2 && h.Contains(w, StringComparison.Ordinal) && !h.Contains("序号", StringComparison.Ordinal)))
             return RosterColumnKind.StudentId;
+        if (IsBirthdayHeader(h)) return RosterColumnKind.Birthday;
         if (IsScoreHeader(h)) return RosterColumnKind.Score;
         if (NameWords.Any(w => w.Length >= 2 && h.Contains(w, StringComparison.Ordinal) && !h.Contains("课", StringComparison.Ordinal)))
             return RosterColumnKind.Name;
@@ -234,6 +247,14 @@ public static class RosterImportAnalyzer
         if (ScoreHeaderWords.Any(w => h.Contains(w, StringComparison.Ordinal))) return true;
         // 单独的“分”或以“分”结尾的成绩列名（语文分/考试分）；“分组/分层/积分榜”等不在这里误判
         return h == "分" || h.EndsWith("分", StringComparison.Ordinal);
+    }
+
+    private static bool IsBirthdayHeader(string h)
+    {
+        // 排除“出生地/籍贯”等：只认生日/出生日期/出生年月日/birthday/dob 等
+        if (h.Contains("出生地", StringComparison.Ordinal) || h.Contains("籍贯", StringComparison.Ordinal)
+            || h.Contains("birthplace", StringComparison.Ordinal) || h.Contains("hometown", StringComparison.Ordinal)) return false;
+        return BirthdayWords.Any(w => w.Length >= 2 && h.Contains(w, StringComparison.Ordinal));
     }
 
     /// <summary>分析一个工作表。</summary>
@@ -280,6 +301,7 @@ public static class RosterImportAnalyzer
         int? idColumn = null;
         int? nameColumn = null;
         int? scoreColumn = null;
+        int? birthdayColumn = null;
 
         if (headerRow >= 0)
         {
@@ -295,6 +317,9 @@ public static class RosterImportAnalyzer
                         break;
                     case RosterColumnKind.Score when scoreColumn is null:
                         scoreColumn = c;
+                        break;
+                    case RosterColumnKind.Birthday when birthdayColumn is null:
+                        birthdayColumn = c;
                         break;
                 }
             }
@@ -312,6 +337,10 @@ public static class RosterImportAnalyzer
         {
             scoreColumn = InferScoreColumn(rows, dataStart, columnCount, idColumn, nameColumn);
         }
+
+        // v1.16：没有“生日/出生日期”表头时，再按数据内容（yyyy-MM-dd、M/d、M月d日 等）推断生日列
+        if (birthdayColumn is null)
+            birthdayColumn = InferBirthdayColumn(rows, dataStart, columnCount, idColumn, nameColumn, scoreColumn);
 
         var headers = new List<string>(columnCount);
         for (var c = 0; c < columnCount; c++)
@@ -349,6 +378,7 @@ public static class RosterImportAnalyzer
         if (idColumn.HasValue && idColumn < columnCount) columnKinds[idColumn.Value] = RosterColumnKind.StudentId;
         if (nameColumn.HasValue && nameColumn < columnCount) columnKinds[nameColumn.Value] = RosterColumnKind.Name;
         if (scoreColumn.HasValue && scoreColumn < columnCount) columnKinds[scoreColumn.Value] = RosterColumnKind.Score;
+        if (birthdayColumn.HasValue && birthdayColumn < columnCount) columnKinds[birthdayColumn.Value] = RosterColumnKind.Birthday;
 
         return new RosterSheetAnalysis
         {
@@ -357,6 +387,7 @@ public static class RosterImportAnalyzer
             IdColumn = idColumn,
             NameColumn = nameColumn,
             ScoreColumn = scoreColumn,
+            BirthdayColumn = birthdayColumn,
             DataRowCount = dataRowCount,
             SampleRows = sample,
             ColumnKinds = columnKinds,
@@ -545,6 +576,42 @@ public static class RosterImportAnalyzer
         for (var c = 0; c < columnCount; c++)
             list.Add(c < row.Count ? row[c] ?? "" : "");
         return list;
+    }
+
+    /// <summary>v1.16：按数据形态推断生日列（≥60% 非空单元格是带分隔符/中文的日期，或 8 位 yyyyMMdd）。</summary>
+    private static int? InferBirthdayColumn(
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        int dataStart,
+        int columnCount,
+        int? idColumn,
+        int? nameColumn,
+        int? scoreColumn)
+    {
+        var best = -1;
+        var bestRatio = 0.6;
+        for (var c = 0; c < columnCount; c++)
+        {
+            if (c == idColumn || c == nameColumn || c == scoreColumn) continue;
+            var nonEmpty = 0;
+            var dateHits = 0;
+            for (var r = dataStart; r < rows.Count && nonEmpty < 200; r++)
+            {
+                var row = rows[r];
+                if (row.All(string.IsNullOrWhiteSpace)) continue;
+                var v = c < row.Count ? (row[c] ?? "").Trim() : "";
+                if (v.Length == 0) continue;
+                nonEmpty++;
+                if (BirthdayParser.LooksLikeDateText(v)) dateHits++;
+            }
+            if (nonEmpty < 1) continue;
+            var ratio = (double)dateHits / nonEmpty;
+            if (ratio > bestRatio)
+            {
+                bestRatio = ratio;
+                best = c;
+            }
+        }
+        return best >= 0 ? best : null;
     }
 
     private sealed class ColumnStats

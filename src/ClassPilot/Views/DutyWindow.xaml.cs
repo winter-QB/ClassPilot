@@ -2,9 +2,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ClassPilot.Core.Abstractions;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Duty;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 using ClassPilot.Core.Settings;
@@ -24,8 +26,18 @@ public partial class DutyWindow : Window
     private bool _saving;
     private bool _subscribed;
     private bool _wizardRunning;
+    // v1.16：换组面板（临时换组 / 永久轮换）
+    private bool _swapPanelOpen;
+    private string _swapGroupId = "";
+    // v1.16：缺值日 / 替值记录表单状态
+    private string _editingSubstitutionId = "";
+    private DateOnly _recDate = Today;
+    private string _recAbsentId = "";
+    private string _recSubstituteId = "";
+    private string _recNote = "";
+    private HashSet<string>? _recTaskIds; // null = 默认勾选全部岗位
 
-    private static IDutyService Duty => AppServices.Current.Duty;
+    private static DutyService Duty => (DutyService)AppServices.Current.Duty;
     private static ISettingsService SettingsSvc => AppServices.Current.Settings;
     private static DateOnly Today => DateOnly.FromDateTime(DateTime.Now);
     private static DateOnly CurrentMonday => DutyPresetFactory.MondayOf(Today);
@@ -167,6 +179,7 @@ public partial class DutyWindow : Window
         RebuildSetupTab();
         RebuildRolesTab();
         RebuildHistoryTab();
+        RebuildRecordsTab();
     }
 
     private void UpdateHeader()
@@ -206,27 +219,31 @@ public partial class DutyWindow : Window
             var view = Duty.GetSchedule(Today);
             var isDaily = _draft.Mode == DutyMode.Daily;
             var weekRange = $"{CurrentMonday:MM-dd} ~ {CurrentMonday.AddDays(6):MM-dd}";
-            var statusCard = Card(
-                new DockPanel
+            var statusStack = new StackPanel();
+            statusStack.Children.Add(new DockPanel
+            {
+                LastChildFill = true,
+                Children =
                 {
-                    LastChildFill = true,
-                    Children =
+                    new StackPanel
                     {
-                        new StackPanel
+                        Children =
                         {
-                            Children =
-                            {
-                                Text(isDaily ? "今日安排" : "本周安排", "DutyCardTitle"),
-                                Text(view.IsPaused ? (isDaily ? "今日暂停" : "本周暂停") : (string.IsNullOrWhiteSpace(view.GroupName) ? "未配置" : view.GroupName!),
-                                    big: true),
-                                Hint($"{(_draft.Mode == DutyMode.Weekly ? "值周制 · 每周换组" : "值日制 · 每天换组")} · " +
-                                     $"{(isDaily ? $"今天 {Today:MM-dd}" : $"本周 {weekRange}")} · 今日任务 {view.Tasks.Count} 项" +
-                                     (view.IsPaused ? (isDaily ? " · 今天已暂停，明天自动继续轮换" : " · 本周已暂停，下周自动继续轮换") : ""))
-                            }
-                        },
-                        BuildWeekActions()
-                    }
-                });
+                            Text(isDaily ? "今日安排" : "本周安排", "DutyCardTitle"),
+                            Text(view.IsPaused ? (isDaily ? "今日暂停" : "本周暂停") : (string.IsNullOrWhiteSpace(view.GroupName) ? "未配置" : view.GroupName!),
+                                big: true),
+                            Hint($"{(_draft.Mode == DutyMode.Weekly ? "值周制 · 每周换组" : "值日制 · 每天换组")} · " +
+                                 $"{(isDaily ? $"今天 {Today:MM-dd}" : $"本周 {weekRange}")} · 今日任务 {view.Tasks.Count} 项" +
+                                 (view.IsPaused ? (isDaily ? " · 今天已暂停，明天自动继续轮换" : " · 本周已暂停，下周自动继续轮换") : ""))
+                        }
+                    },
+                    BuildWeekActions()
+                }
+            });
+            // 点“换组…”后展开：两个明确按钮（临时换组 / 永久轮换）+ 取消 + 简短说明。
+            var swapPanel = BuildSwapPanel(view);
+            if (swapPanel is not null) statusStack.Children.Add(swapPanel);
+            var statusCard = Card(statusStack);
             WeekHost.Children.Add(statusCard);
 
             // 今日任务表
@@ -316,20 +333,35 @@ public partial class DutyWindow : Window
         // 值日模式：覆盖/暂停以“今天”为键；值周模式：以“本周周一”为键
         DateOnly OverrideKey() => _draft.Mode == DutyMode.Daily ? Today : CurrentMonday;
 
-        var groupBox = new ComboBox { Width = 120, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        // v1.16：先选组，再点“换组…”展开两个明确操作：临时换组 / 永久轮换（下一次从这一组开始轮），可取消。
+        var groupBox = new ComboBox { Width = 132, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var group in _draft.Groups) groupBox.Items.Add(group.Name);
-        if (groupBox.Items.Count > 0) groupBox.SelectedIndex = 0;
-        panel.Children.Add(groupBox);
-
-        var swap = Btn(isDaily ? "换组（今日）" : "换组", () =>
+        var selectedIndex = _draft.Groups.FindIndex(g => string.Equals(g.Id, _swapGroupId, StringComparison.Ordinal));
+        if (selectedIndex < 0) selectedIndex = 0;
+        if (_draft.Groups.Count > 0)
+        {
+            _swapGroupId = _draft.Groups[selectedIndex].Id;
+            groupBox.SelectedIndex = selectedIndex;
+        }
+        groupBox.SelectionChanged += (_, _) =>
         {
             if (groupBox.SelectedIndex < 0 || groupBox.SelectedIndex >= _draft.Groups.Count) return;
-            var group = _draft.Groups[groupBox.SelectedIndex];
-            Duty.SetWeekOverride(OverrideKey(), group.Id, false, isDaily ? "手动换组（当天）" : "手动换组");
-            ReloadDraft();
-            BuildAll();
-        });
-        panel.Children.Add(swap);
+            _swapGroupId = _draft.Groups[groupBox.SelectedIndex].Id;
+            if (!_swapPanelOpen) return;
+            Dispatcher.BeginInvoke(new Action(() => { if (_swapPanelOpen) RebuildWeekTab(); }), DispatcherPriority.Background);
+        };
+        panel.Children.Add(groupBox);
+
+        panel.Children.Add(Btn("换组…", () =>
+        {
+            if (_draft.Groups.Count == 0)
+            {
+                Info("还没有配置分组，请先在「岗位与分组」页添加分组。", MessageBoxImage.Warning);
+                return;
+            }
+            _swapPanelOpen = !_swapPanelOpen;
+            RebuildWeekTab();
+        }));
 
         panel.Children.Add(Btn(isDaily ? "暂停今日" : "暂停本周", () =>
         {
@@ -393,6 +425,98 @@ public partial class DutyWindow : Window
             }));
         }
         return panel;
+    }
+
+    /// <summary>v1.16 换组展开面板：仅本次/本周（临时换组，原基准不变）或永久把基准改为从所选组开始。返回 null 表示未展开。</summary>
+    private FrameworkElement? BuildSwapPanel(DutyScheduleView view)
+    {
+        if (!_swapPanelOpen || _draft.Groups.Count == 0) return null;
+        var isDaily = _draft.Mode == DutyMode.Daily;
+        var group = _draft.Groups.FirstOrDefault(g => string.Equals(g.Id, _swapGroupId, StringComparison.Ordinal)) ?? _draft.Groups[0];
+        var order = _draft.Order.Where(id => _draft.Groups.Any(g => g.Id == id)).Distinct(StringComparer.Ordinal).ToList();
+        foreach (var g in _draft.Groups) if (!order.Contains(g.Id)) order.Add(g.Id);
+        var idx = order.IndexOf(group.Id);
+        var nextId = order.Count > 0 && idx >= 0 ? order[(idx + 1) % order.Count] : group.Id;
+        var nextName = _draft.Groups.FirstOrDefault(g => string.Equals(g.Id, nextId, StringComparison.Ordinal))?.Name ?? "下一组";
+        var cycleText = isDaily ? "今天" : "本周";
+        var nextCycleText = isDaily ? "明天" : "下一周";
+        const string permLabel = "永久轮换（下一次从这一组开始轮）";
+
+        var border = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xEE, 0xF4, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0xD2, 0xE2, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(Text($"要把{cycleText}的值日组换成「{group.Name}」吗？", medium: true));
+        stack.Children.Add(Hint($"当前{cycleText}：{(view.IsPaused ? "已暂停" : string.IsNullOrWhiteSpace(view.GroupName) ? "未配置" : view.GroupName)}。"));
+        stack.Children.Add(Hint("• 临时换组：只改" + cycleText + "显示「" + group.Name + "」，原来的轮换基准不变（" + nextCycleText + "仍按原基准轮换）。可在「历史与打卡」页撤销。"));
+        stack.Children.Add(Hint("• " + permLabel + "：把" + cycleText + "设为「" + group.Name + "」并永久作为新的轮换基准，" + nextCycleText + "起从「" + nextName + "」继续轮换" +
+                                (isDaily ? "，之后每天顺延下一组。" : "，再下一周继续下一组。") + "若所选组不是当前值日组，本周期也会改为所选组。"));
+        var baseText = DescribePermanentBase();
+        if (baseText.Length > 0) stack.Children.Add(Hint("当前" + baseText));
+
+        var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var tempButton = Btn("临时换组", () =>
+        {
+            Duty.SetWeekOverride(isDaily ? Today : CurrentMonday, group.Id, false, isDaily ? "临时换组（当天）" : "临时换组");
+            _swapPanelOpen = false;
+            ReloadDraft();
+            BuildAll();
+            Info($"已临时换组：{(isDaily ? "今天" : "本周")}由「{group.Name}」值日/值周；后继轮换仍按原基准（不影响下周/明天）。");
+        });
+        var permButton = Btn(permLabel, () =>
+        {
+            var confirm = MessageBox.Show(
+                $"确定永久轮换吗？\n\n将把{(isDaily ? "今天" : "本周")}设为「{group.Name}」，并永久以它为新的轮换基准：\n" +
+                $"{(isDaily ? "明天" : "下一周")}从「{nextName}」开始，之后按轮换顺序继续。\n" +
+                "之前的历史打卡、清单勾选、覆盖记录不受影响；本次周期已有的临时换组会被新基准取代。",
+                "永久轮换", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (confirm != MessageBoxResult.Yes) return;
+            Duty.SetPermanentRotation(isDaily ? Today : CurrentMonday, group.Id);
+            _swapPanelOpen = false;
+            ReloadDraft();
+            BuildAll();
+            Info($"已永久轮换：{(isDaily ? "今天" : "本周")}为「{group.Name}」，{(isDaily ? "明天" : "下一周")}起从「{nextName}」继续轮换。");
+        }, primary: true);
+        var cancelButton = Btn("取消", () =>
+        {
+            _swapPanelOpen = false;
+            RebuildWeekTab();
+        });
+        buttons.Children.Add(tempButton);
+        buttons.Children.Add(permButton);
+        buttons.Children.Add(cancelButton);
+        stack.Children.Add(buttons);
+        border.Child = stack;
+        return border;
+    }
+
+    /// <summary>当前永久轮换基准的说明文字（未设置返回空串）。</summary>
+    private string DescribePermanentBase()
+    {
+        if (_draft.RotationBaseMonday is not { } baseDay || string.IsNullOrWhiteSpace(_draft.RotationBaseGroupId)) return "";
+        var name = _draft.Groups.FirstOrDefault(g => string.Equals(g.Id, _draft.RotationBaseGroupId, StringComparison.Ordinal))?.Name ?? _draft.RotationBaseGroupId;
+        return _draft.Mode == DutyMode.Weekly
+            ? $"永久轮换基准：自 {baseDay:yyyy-MM-dd} 那周起从「{name}」开始轮换（替代开学第一周基准）。"
+            : $"永久轮换基准：自 {baseDay:yyyy-MM-dd} 起从「{name}」开始轮换（替代开学第一周基准）。";
+    }
+
+    private void OnOpenChecklistClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (AppServices.IsInitialized) AppServices.Current.ShowDutyChecklistWindow();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("打开今日值日清单失败", ex);
+            Info("打开今日值日清单失败：" + ex.Message, MessageBoxImage.Warning);
+        }
     }
 
     private void OnCopyWeekTextClick(object sender, RoutedEventArgs e) => Guard("复制本周文本", () =>
@@ -1045,7 +1169,7 @@ public partial class DutyWindow : Window
             .ToList();
         if (overrides.Count == 0)
         {
-            overrideStack.Children.Add(Hint("没有手动覆盖记录。在本周安排页可以“换组”或“暂停本周”。"));
+            overrideStack.Children.Add(Hint("没有手动覆盖记录。在本周安排页可以“换组…”（临时换组 / 永久轮换）或“暂停本周/今日”。"));
         }
         else
         {
@@ -1079,6 +1203,32 @@ public partial class DutyWindow : Window
         }
         HistoryHost.Children.Add(overrideCard);
 
+        // 永久轮换基准（v1.16）
+        var permanentCard = Card(Text("永久轮换基准", "DutyCardTitle"));
+        var permanentStack = (StackPanel)permanentCard.Child;
+        if (_draft.RotationBaseMonday is null || string.IsNullOrWhiteSpace(_draft.RotationBaseGroupId))
+        {
+            permanentStack.Children.Add(Hint("当前未设置永久轮换基准：始终按开学第一周、从轮换顺序的第一组开始轮。需要调整时，在「本周安排」页选好小组后点「换组…」→「永久轮换（下一次从这一组开始轮）」。"));
+        }
+        else
+        {
+            permanentStack.Children.Add(Text(DescribePermanentBase(), medium: true));
+            permanentStack.Children.Add(Hint("说明：永久轮换只影响基准周期及之后的轮换；之前的打卡、清单、临时覆盖记录都不变。"));
+            var clearButton = SmallBtn("清除永久基准（恢复按开学第一周轮换）", () =>
+            {
+                var confirm = MessageBox.Show("确定清除永久轮换基准吗？\n\n清除后将恢复为按开学第一周从第一组开始轮换（已有的临时换组/暂停记录仍保留，可在上方撤销）。",
+                    "清除永久基准", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes) return;
+                Duty.ClearPermanentRotation();
+                ReloadDraft();
+                BuildAll();
+            });
+            clearButton.HorizontalAlignment = HorizontalAlignment.Left;
+            clearButton.Margin = new Thickness(0, 8, 0, 0);
+            permanentStack.Children.Add(clearButton);
+        }
+        HistoryHost.Children.Add(permanentCard);
+
         // 打卡记录
         var checkCard = Card(Text("打卡记录", "DutyCardTitle"));
         var checkStack = (StackPanel)checkCard.Child;
@@ -1108,6 +1258,478 @@ public partial class DutyWindow : Window
             "值日/值周提醒为可选功能（默认关闭），可在「设置 → 值日与轮值」开启。"));
         HistoryHost.Children.Add(noteCard);
         RestoreView(HistoryScroll, viewState);
+    }
+
+    // =========================================================================
+    // ⑤ 缺值 · 替值与留档（v1.16）
+    // =========================================================================
+
+    private void RebuildRecordsTab()
+    {
+        var viewState = CaptureView(RecordsScroll);
+        RecordsHost.Children.Clear();
+        try
+        {
+            RecordsHost.Children.Add(BuildSubstitutionFormCard());
+            RecordsHost.Children.Add(BuildSubstitutionListCard());
+            RecordsHost.Children.Add(BuildPhotosCard());
+        }
+        catch (Exception ex)
+        {
+            Log.Error("构建缺值与留档页失败", ex);
+            RecordsHost.Children.Add(Card(Hint("读取缺值与留档数据失败：" + ex.Message)));
+        }
+        RestoreView(RecordsScroll, viewState);
+    }
+
+    /// <summary>可选的“人”列表：当天值日名单排在最前（带岗位），其后是花名册其余学生。</summary>
+    private List<(string Id, string Label)> BuildStudentOptions(DateOnly date)
+    {
+        var options = new List<(string Id, string Label)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var schedule = Duty.GetSchedule(date);
+            foreach (var id in schedule.Tasks.SelectMany(t => t.StudentIds).Distinct(StringComparer.Ordinal))
+            {
+                if (!seen.Add(id)) continue;
+                var tasks = schedule.Tasks.Where(t => t.StudentIds.Contains(id)).Select(t => t.TaskName);
+                var dayText = date == Today ? "今日值日" : $"{date:MM-dd} 值日";
+                var label = $"{StudentName(id)}（{dayText} · {string.Join("/", tasks)}）";
+                if (schedule.GroupName is { Length: > 0 }) label = $"{StudentName(id)}（{dayText} {schedule.GroupName}）";
+                options.Add((id, label));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取值日名单失败：" + ex.Message);
+        }
+        foreach (var student in GetStudents())
+        {
+            if (!seen.Add(student.Key)) continue;
+            options.Add((student.Key, $"{student.DisplayName}（花名册）"));
+        }
+        return options;
+    }
+
+    private FrameworkElement BuildSubstitutionFormCard()
+    {
+        var card = Card(Text(_editingSubstitutionId.Length > 0 ? "编辑缺值 / 替值记录" : "记缺值日 / 替值", "DutyCardTitle"));
+        var stack = (StackPanel)card.Child;
+        stack.Children.Add(Hint("哪一天谁缺值日了、有没有人替、谁替的，都在这里记录；第二天缺值同学替回原替值同学后，在下方记录里点「已还值」。"));
+
+        var options = BuildStudentOptions(_recDate);
+        if (_recAbsentId.Length > 0 && options.All(o => !string.Equals(o.Id, _recAbsentId, StringComparison.Ordinal)))
+            options.Insert(0, (_recAbsentId, StudentName(_recAbsentId)));
+        if (_recSubstituteId.Length > 0 && options.All(o => !string.Equals(o.Id, _recSubstituteId, StringComparison.Ordinal)))
+            options.Add((_recSubstituteId, StudentName(_recSubstituteId)));
+
+        // 日期
+        var datePicker = new DatePicker
+        {
+            SelectedDate = _recDate.ToDateTime(TimeOnly.MinValue),
+            Width = 170,
+            FontFamily = FindResource("Font.Regular") as FontFamily,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        datePicker.SelectedDateChanged += (_, _) =>
+        {
+            if (datePicker.SelectedDate is not { } picked) return;
+            var next = DateOnly.FromDateTime(picked);
+            if (next == _recDate) return;
+            _recDate = next;
+            _recTaskIds = null; // 换了日期，岗位恢复默认全选
+            Dispatcher.BeginInvoke(new Action(RebuildRecordsTab), DispatcherPriority.Background);
+        };
+        var dateRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
+        dateRow.Children.Add(new TextBlock
+        {
+            Text = "日期", Width = 86, VerticalAlignment = VerticalAlignment.Center, FontSize = 13,
+            FontFamily = FindResource("Font.Medium") as FontFamily, Foreground = FindResource("Brush.TextPrimary") as Brush
+        });
+        dateRow.Children.Add(datePicker);
+        dateRow.Children.Add(new TextBlock
+        {
+            Text = _recDate == Today ? "（默认今天）" : "", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0),
+            FontSize = 11.5, FontFamily = FindResource("Font.Regular") as FontFamily, Foreground = FindResource("Brush.TextTertiary") as Brush
+        });
+        stack.Children.Add(dateRow);
+
+        // 缺值学生
+        var absentBox = new ComboBox { Width = 380, FontFamily = FindResource("Font.Regular") as FontFamily, FontSize = 13, MaxDropDownHeight = 320 };
+        foreach (var option in options) absentBox.Items.Add(option.Label);
+        var absentIndex = options.FindIndex(o => string.Equals(o.Id, _recAbsentId, StringComparison.Ordinal));
+        if (absentIndex >= 0) absentBox.SelectedIndex = absentIndex;
+        absentBox.SelectionChanged += (_, _) =>
+        {
+            if (absentBox.SelectedIndex >= 0 && absentBox.SelectedIndex < options.Count)
+                _recAbsentId = options[absentBox.SelectedIndex].Id;
+        };
+        stack.Children.Add(LabeledRow("缺值学生", absentBox));
+
+        // 谁替
+        var subOptions = new List<(string Id, string Label)> { ("", "无人替（仅记录缺值）") };
+        subOptions.AddRange(options.Where(o => !string.Equals(o.Id, _recAbsentId, StringComparison.Ordinal)));
+        var subBox = new ComboBox { Width = 380, FontFamily = FindResource("Font.Regular") as FontFamily, FontSize = 13, MaxDropDownHeight = 320 };
+        foreach (var option in subOptions) subBox.Items.Add(option.Label);
+        var subIndex = subOptions.FindIndex(o => string.Equals(o.Id, _recSubstituteId, StringComparison.Ordinal));
+        subBox.SelectedIndex = subIndex >= 0 ? subIndex : 0;
+        subBox.SelectionChanged += (_, _) =>
+        {
+            if (subBox.SelectedIndex >= 0 && subBox.SelectedIndex < subOptions.Count)
+                _recSubstituteId = subOptions[subBox.SelectedIndex].Id;
+        };
+        stack.Children.Add(LabeledRow("谁替 ta", subBox));
+
+        // 岗位（可多选，默认全部）
+        var enabledTasks = _draft.Tasks.Where(t => t.RequiredCount > 0).OrderBy(t => t.Sort).ToList();
+        if (_recTaskIds is null) _recTaskIds = enabledTasks.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        var taskPanel = new WrapPanel { Width = 620, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var task in enabledTasks)
+        {
+            var taskId = task.Id;
+            var box = new CheckBox
+            {
+                Content = task.Name,
+                IsChecked = _recTaskIds.Contains(taskId),
+                Tag = taskId,
+                Margin = new Thickness(0, 2, 16, 2),
+                FontFamily = FindResource("Font.Regular") as FontFamily,
+                FontSize = 13,
+                Foreground = FindResource("Brush.TextPrimary") as Brush,
+                Cursor = Cursors.Hand
+            };
+            box.Checked += (_, _) => { if (_recTaskIds is not null) _recTaskIds.Add(taskId); };
+            box.Unchecked += (_, _) => { if (_recTaskIds is not null) _recTaskIds.Remove(taskId); };
+            taskPanel.Children.Add(box);
+        }
+        if (enabledTasks.Count == 0)
+            taskPanel.Children.Add(Hint("还没有启用的岗位（请先在「岗位与分组」页配置）。"));
+        stack.Children.Add(LabeledRow("缺值岗位", taskPanel));
+
+        // 备注
+        var noteBox = Input(_recNote, 380);
+        noteBox.MaxLength = 200;
+        noteBox.TextChanged += (_, _) => _recNote = noteBox.Text ?? "";
+        stack.Children.Add(LabeledRow("备注", noteBox));
+
+        void SaveRecord()
+        {
+            if (_recAbsentId.Length == 0)
+            {
+                Info("请先选择缺值日的学生。", MessageBoxImage.Warning);
+                return;
+            }
+            var selectedTasks = enabledTasks.Where(t => _recTaskIds is not null && _recTaskIds.Contains(t.Id)).Select(t => t.Id).ToList();
+            DutySubstitutionRecord record;
+            if (_editingSubstitutionId.Length > 0)
+            {
+                var existing = Duty.GetSubstitutions().FirstOrDefault(r => string.Equals(r.Id, _editingSubstitutionId, StringComparison.Ordinal));
+                if (existing is null)
+                {
+                    Info("要编辑的记录已不存在（可能已被删除），请刷新后重试。", MessageBoxImage.Warning);
+                    ResetRecordForm();
+                    ReloadDraft();
+                    BuildAll();
+                    return;
+                }
+                record = existing;
+            }
+            else
+            {
+                record = new DutySubstitutionRecord();
+            }
+            record.Date = _recDate;
+            record.AbsentStudentId = _recAbsentId;
+            record.AbsentStudentName = "";
+            record.SubstituteStudentId = _recSubstituteId;
+            record.SubstituteStudentName = "";
+            record.TaskIds = selectedTasks;
+            record.TaskNames = new List<string>();
+            record.GroupId = "";
+            record.GroupName = "";
+            record.Note = _recNote;
+
+            if (_editingSubstitutionId.Length > 0)
+            {
+                if (!Duty.UpdateSubstitution(record))
+                {
+                    Info("保存修改失败：记录不存在。", MessageBoxImage.Warning);
+                    return;
+                }
+                Info("已保存修改。");
+            }
+            else
+            {
+                var saved = Duty.AddSubstitution(record);
+                var subName = string.IsNullOrWhiteSpace(saved.SubstituteStudentName) ? "无人替" : saved.SubstituteStudentName + " 替";
+                Info($"已记录：{saved.Date:yyyy-MM-dd} {saved.AbsentStudentName} 缺值日（{subName}）。");
+            }
+            ResetRecordForm();
+            ReloadDraft();
+            BuildAll();
+        }
+
+        var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        buttons.Children.Add(Btn(_editingSubstitutionId.Length > 0 ? "保存修改" : "保存记录", SaveRecord, primary: true));
+        if (_editingSubstitutionId.Length > 0)
+        {
+            buttons.Children.Add(Btn("取消编辑", () =>
+            {
+                ResetRecordForm();
+                RebuildRecordsTab();
+            }));
+        }
+        else
+        {
+            buttons.Children.Add(Btn("清空表单", () =>
+            {
+                ResetRecordForm();
+                RebuildRecordsTab();
+            }));
+        }
+        stack.Children.Add(buttons);
+        return card;
+    }
+
+    private StackPanel LabeledRow(string label, FrameworkElement control)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        row.Children.Add(new TextBlock
+        {
+            Text = label,
+            Width = 86,
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 13,
+            FontFamily = FindResource("Font.Medium") as FontFamily,
+            Foreground = FindResource("Brush.TextPrimary") as Brush
+        });
+        row.Children.Add(control);
+        return row;
+    }
+
+    private void ResetRecordForm()
+    {
+        _editingSubstitutionId = "";
+        _recDate = Today;
+        _recAbsentId = "";
+        _recSubstituteId = "";
+        _recNote = "";
+        _recTaskIds = null;
+    }
+
+    private FrameworkElement BuildSubstitutionListCard()
+    {
+        var card = Card(Text("缺值 / 替值 / 还值记录", "DutyCardTitle"));
+        var stack = (StackPanel)card.Child;
+        stack.Children.Add(Hint("记录谁在哪天缺值日、有没有人替、谁替的；第二天缺值同学替回原替值同学后点「已还值」记录还值日期。支持编辑 / 删除纠错。"));
+        IReadOnlyList<DutySubstitutionRecord> records;
+        try { records = Duty.GetSubstitutions(); }
+        catch (Exception ex)
+        {
+            Log.Error("读取缺值/替值记录失败", ex);
+            records = Array.Empty<DutySubstitutionRecord>();
+        }
+        if (records.Count == 0)
+        {
+            stack.Children.Add(Hint("还没有缺值 / 替值记录。"));
+            return card;
+        }
+
+        foreach (var record in records.Take(200))
+        {
+            var recordId = record.Id;
+            var border = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0xF7, 0xF9, 0xFD)),
+                BorderBrush = FindResource("Brush.Divider") as Brush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            var inner = new StackPanel();
+            var groupText = string.IsNullOrWhiteSpace(record.GroupName) ? "" : $"（{record.GroupName}）";
+            var taskText = record.TaskNames.Count > 0 ? string.Join("、", record.TaskNames) : "全部岗位";
+            inner.Children.Add(Text($"{record.Date:yyyy-MM-dd} · {record.AbsentStudentName}{groupText} 缺值日 · 岗位：{taskText}", medium: true));
+
+            string subText;
+            if (string.IsNullOrWhiteSpace(record.SubstituteStudentId))
+                subText = "替值：无人替（仅记录缺值）";
+            else if (record.Repaid)
+                subText = $"替值：{record.SubstituteStudentName} 替 {record.AbsentStudentName} 完成 · 已还值（{record.RepaidDate:yyyy-MM-dd}，{record.RepaidNote}）";
+            else
+                subText = $"替值：{record.SubstituteStudentName} 替 {record.AbsentStudentName} 完成 · 尚未还值";
+            inner.Children.Add(Text(subText));
+            if (!string.IsNullOrWhiteSpace(record.Note)) inner.Children.Add(Hint("备注：" + record.Note));
+            inner.Children.Add(Hint($"记录时间：{record.RecordedAt:yyyy-MM-dd HH:mm}" + (record.UpdatedAt > record.RecordedAt ? $" · 更新：{record.UpdatedAt:yyyy-MM-dd HH:mm}" : "")));
+
+            var ops = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            if (!string.IsNullOrWhiteSpace(record.SubstituteStudentId))
+            {
+                if (!record.Repaid)
+                {
+                    var repaid = SmallBtn("已还值", () =>
+                    {
+                        var confirm = MessageBox.Show(
+                            $"确认 {record.AbsentStudentName} 已经替 {record.SubstituteStudentName} 值日（还值）吗？\n\n还值日期记为 {Today:yyyy-MM-dd}。",
+                            "标记已还值", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                        if (confirm != MessageBoxResult.Yes) return;
+                        Duty.MarkSubstitutionRepaid(recordId, Today, "已还值");
+                        ReloadDraft();
+                        BuildAll();
+                    });
+                    repaid.Margin = new Thickness(0, 0, 6, 4);
+                    repaid.FontWeight = FontWeights.SemiBold;
+                    ops.Children.Add(repaid);
+                }
+                else
+                {
+                    var unrepaid = SmallBtn("改回未还值", () =>
+                    {
+                        Duty.MarkSubstitutionUnrepaid(recordId);
+                        ReloadDraft();
+                        BuildAll();
+                    });
+                    unrepaid.Margin = new Thickness(0, 0, 6, 4);
+                    ops.Children.Add(unrepaid);
+                }
+            }
+            var edit = SmallBtn("编辑", () =>
+            {
+                _editingSubstitutionId = recordId;
+                _recDate = record.Date;
+                _recAbsentId = record.AbsentStudentId;
+                _recSubstituteId = record.SubstituteStudentId;
+                _recNote = record.Note;
+                _recTaskIds = record.TaskIds.Count > 0 ? new HashSet<string>(record.TaskIds, StringComparer.Ordinal) : null;
+                RebuildRecordsTab();
+                try { RecordsScroll.ScrollToTop(); } catch { /* ignore */ }
+            });
+            edit.Margin = new Thickness(0, 0, 6, 4);
+            ops.Children.Add(edit);
+            var delete = SmallBtn("删除", () =>
+            {
+                var confirm = MessageBox.Show(
+                    $"确定删除这条记录吗？\n\n{record.Date:yyyy-MM-dd} · {record.AbsentStudentName} 缺值日 · 替值：{record.SubstituteStudentName}。删除后不可恢复。",
+                    "删除记录", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes) return;
+                Duty.DeleteSubstitution(recordId);
+                if (string.Equals(_editingSubstitutionId, recordId, StringComparison.Ordinal)) ResetRecordForm();
+                ReloadDraft();
+                BuildAll();
+            });
+            delete.Margin = new Thickness(0, 0, 6, 4);
+            ops.Children.Add(delete);
+            inner.Children.Add(ops);
+
+            border.Child = inner;
+            stack.Children.Add(border);
+        }
+        if (records.Count > 200) stack.Children.Add(Hint($"共 {records.Count} 条记录，这里只显示最近 200 条。"));
+        return card;
+    }
+
+    private FrameworkElement BuildPhotosCard()
+    {
+        var root = DutyPhotoStore.ResolveDirectory(SettingsSvc.Current.DutyPhotoDirectory);
+        var maxMB = DutyPhotoStore.NormalizeMaxTotalMB(SettingsSvc.Current.DutyPhotoMaxTotalMB);
+        var usedBytes = DutyPhotoStore.GetDirectoryTotalBytes(root);
+        var card = Card(Text("值日留档照片（手机网页上传）", "DutyCardTitle"));
+        var stack = (StackPanel)card.Child;
+        stack.Children.Add(Hint("学生/老师手机网页点「值日拍照留档」上传的照片保存在班级电脑：" + root));
+        stack.Children.Add(Hint($"容量：已用 {usedBytes / 1024.0 / 1024.0:0.0} MB / 上限 {maxMB} MB（按留档目录全部文件总大小计）。达到上限后新上传会被拒绝并提示（不会自动删除已有照片）；可在「设置 → 值日与轮值」调大上限，或点「打开留档目录」手动清理旧照片。每个会话每分钟最多上传 10 张、每个网络每分钟最多 30 张。"));
+        var ops = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+        ops.Children.Add(Btn("打开留档目录", () => OpenInShell(root, createDirectory: true)));
+        var refresh = Btn("刷新", () => RebuildRecordsTab());
+        ops.Children.Add(refresh);
+        stack.Children.Add(ops);
+
+        IReadOnlyList<DutyPhotoInfo> photos;
+        try { photos = DutyPhotoStore.ListPhotos(root, 30); }
+        catch (Exception ex)
+        {
+            Log.Error("读取值日留档照片失败", ex);
+            photos = Array.Empty<DutyPhotoInfo>();
+        }
+        if (photos.Count == 0)
+        {
+            stack.Children.Add(Hint("还没有留档照片。手机遥控网页（同学 / 班主任）拍照上传后，会在这里显示缩略图。"));
+            return card;
+        }
+        stack.Children.Add(Hint($"最近 {photos.Count} 张（按上传时间倒序）：点击缩略图或「查看」用系统看图工具打开原图。"));
+        var grid = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        foreach (var photo in photos) grid.Children.Add(BuildPhotoTile(photo));
+        stack.Children.Add(grid);
+        return card;
+    }
+
+    private FrameworkElement BuildPhotoTile(DutyPhotoInfo photo)
+    {
+        var tile = new Border
+        {
+            Width = 196,
+            Margin = new Thickness(0, 0, 10, 10),
+            Background = Brushes.White,
+            BorderBrush = FindResource("Brush.Divider") as Brush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8),
+            Cursor = Cursors.Hand,
+            ToolTip = photo.FullPath
+        };
+        var panel = new StackPanel();
+        var image = new Image { Height = 104, Stretch = Stretch.UniformToFill };
+        try
+        {
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 320;
+            bitmap.UriSource = new Uri(photo.FullPath, UriKind.Absolute);
+            bitmap.EndInit();
+            bitmap.Freeze();
+            image.Source = bitmap;
+        }
+        catch
+        {
+            image.Source = null;
+        }
+        var frame = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xE7, 0xEE, 0xFF)),
+            CornerRadius = new CornerRadius(8),
+            ClipToBounds = true,
+            Child = image
+        };
+        panel.Children.Add(frame);
+        var name = Text(photo.Date + " · " + photo.FileName, medium: false);
+        name.FontSize = 11.5;
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        name.TextWrapping = TextWrapping.NoWrap;
+        name.Margin = new Thickness(0, 6, 0, 0);
+        name.ToolTip = photo.FileName;
+        panel.Children.Add(name);
+        panel.Children.Add(Hint($"{photo.Size / 1024.0:0} KB · {photo.ModifiedAt:HH:mm:ss}"));
+        tile.Child = panel;
+        tile.MouseLeftButtonUp += (_, _) => OpenInShell(photo.FullPath, createDirectory: false);
+        return tile;
+    }
+
+    /// <summary>用系统默认方式打开文件夹或文件（值日留档照片）。</summary>
+    private void OpenInShell(string path, bool createDirectory)
+    {
+        try
+        {
+            if (createDirectory) Directory.CreateDirectory(path);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = path, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Error("打开留档路径失败", ex);
+            Info("打开失败：" + ex.Message, MessageBoxImage.Warning);
+        }
     }
 
     // =========================================================================

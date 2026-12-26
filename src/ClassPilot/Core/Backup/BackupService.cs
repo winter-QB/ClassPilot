@@ -10,7 +10,9 @@ namespace ClassPilot.Core.Backup;
 
 /// <summary>
 /// 一键备份/恢复全部本地数据（第二轮新增）。
-/// 备份文件本质是 zip：manifest.json + settings/rosters/timetable/overrides/pick-history/pet-growth。
+/// 备份文件本质是 zip：manifest.json + DataFiles 白名单中的根级数据文件
+/// （v1.16 起含班级小站、老师名单/纪念日、生日庆祝、大屏设置、定时传旨/模板、抽签轮转进度等）。
+/// 值日留档照片（数据目录 duty-photos）不在一键备份白名单内，由 FullBackupService 整目录迁移。
 /// 恢复后数据文件被覆盖，需要重启应用生效（UI 会提示）。
 /// <para>根目录与时间可注入，便于单测在不碰真实 %APPDATA% 的情况下做导出→修改→恢复 round-trip。</para>
 /// </summary>
@@ -32,6 +34,14 @@ public sealed class BackupService : IBackupService
         "pick-history.json",
         "pet-growth.json",
         "duty.json",
+        // v1.16 本轮新增的数据文件（必须与 AppPaths / 各服务实际写入文件名保持一致）
+        "pick-cycle.json",              // 抽签 2.0：全班不重复轮转池进度
+        "community.json",               // 班级社区：老师名单与班级纪念日
+        "celebrations.json",            // 生日庆祝：当天计划（保证一天一次、随机点不变）
+        "board-settings.json",          // 教室大屏：多时段设置
+        "scheduled-decrees.json",       // 定时传旨项与消息模板
+        "class-site-homework.json",
+        "class-site-settings.json",
         "remote-keys.json"
     };
 

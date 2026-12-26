@@ -35,6 +35,9 @@ public sealed class TrayService : IDisposable
         _tableItem.Click += (_, _) => TogglePanel();
         var bringItem = new WinForms.ToolStripMenuItem("全部显示并拉回屏幕");
         bringItem.Click += (_, _) => BringBack();
+        // v1.16：教室大屏（仪表盘 Pro Max）；已打开时再次点击聚焦/置顶。
+        var bigScreenItem = new WinForms.ToolStripMenuItem("教室大屏");
+        bigScreenItem.Click += (_, _) => Run(() => AppServices.Current.ShowBigScreen());
         var remoteItem = new WinForms.ToolStripMenuItem("手机遥控…");
         remoteItem.Click += (_, _) => Run(() => AppServices.Current.ShowRemoteControlWindow());
         var supportItem = new WinForms.ToolStripMenuItem("支持 ClassPilot…");
@@ -48,6 +51,7 @@ public sealed class TrayService : IDisposable
             _petItem,
             _tableItem,
             bringItem,
+            bigScreenItem,
             remoteItem,
             supportItem,
             new WinForms.ToolStripSeparator(),

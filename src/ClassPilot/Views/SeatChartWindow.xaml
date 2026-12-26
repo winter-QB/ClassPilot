@@ -201,7 +201,7 @@
                     <Border Background="White" CornerRadius="12" Padding="14,12" Margin="0,0,0,10">
                         <StackPanel>
                             <TextBlock Text="护法位 / 导出" Style="{StaticResource SectionTitle}" />
-                            <CheckBox x:Name="PodiumBottomCheck" Content="讲台在纸张下方（姓名倒转）" FontSize="12"
+                            <CheckBox x:Name="PodiumBottomCheck" Content="讲台在纸张下方（整表倒转 180°，文字保持正向）" FontSize="12"
                                       Checked="OnLayoutOptionChanged" Unchecked="OnLayoutOptionChanged" />
                             <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                                 <CheckBox x:Name="LeftGuardianCheck" Content="左护法位" FontSize="12"

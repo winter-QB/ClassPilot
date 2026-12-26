@@ -9,6 +9,8 @@ using System.Windows.Threading;
 using ClassPilot.Controls.Pet;
 using ClassPilot.Core.Abstractions;
 using ClassPilot.Core.Boot;
+using ClassPilot.Core.Community;
+using ClassPilot.Core.Countdown;
 using ClassPilot.Core.Infrastructure;
 using ClassPilot.Core.Models;
 using ClassPilot.Core.Quips;
@@ -87,6 +89,13 @@ public partial class TimetablePanelWindow : Window
     private IReadOnlyList<DutyTaskLine> _topDutyLines = Array.Empty<DutyTaskLine>();
     private double _lastCardDesignWidth = -1;
     private double _lastCardDesignHeight = -1;
+    // v1.16：上一次已布局的卡片窗口高度（DIP）；用于内容变高/变矮时保持底边不动（多行倒计时向上撑，不压宠物/不被裁剪）
+    private double _lastLaidOutWindowHeight = -1;
+    // v1.16：生日与纪念日（按日期缓存；花名册/社区数据/设置变化时失效重算）
+    private int _todayBirthdayCount;
+    private string _todayBirthdayTooltip = "";
+    private string _anniversaryLineText = "";
+    private DateOnly _celebrationDate = DateOnly.MinValue;
 
     // 便签态
     private FocusNotePlacement? _qaPlacementOverride;
@@ -309,6 +318,10 @@ public partial class TimetablePanelWindow : Window
         services.Settings.Changed += OnSettingsChanged;
         services.Duty.Changed += OnDutyChanged;
         services.WeekParity.Changed += OnWeekParityChanged;
+        // v1.16：生日/纪念日数据变化时刷新课表信息区
+        services.Community.Changed += OnCelebrationDataChanged;
+        services.Rosters.Changed += OnCelebrationDataChanged;
+        services.Settings.Changed += OnCelebrationDataChanged;
         SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
     }
 
@@ -323,6 +336,9 @@ public partial class TimetablePanelWindow : Window
             services.Settings.Changed -= OnSettingsChanged;
             services.Duty.Changed -= OnDutyChanged;
             services.WeekParity.Changed -= OnWeekParityChanged;
+            services.Community.Changed -= OnCelebrationDataChanged;
+            services.Rosters.Changed -= OnCelebrationDataChanged;
+            services.Settings.Changed -= OnCelebrationDataChanged;
         }
         catch (Exception ex)
         {
@@ -1000,6 +1016,16 @@ public partial class TimetablePanelWindow : Window
 
         var windowW = Math.Ceiling(designW * scale) + CardMargin * 2;
         var windowH = Math.Ceiling(designH * scale) + CardMargin * 2;
+        // v1.16：卡片内容变高/变矮时尽量保持底边不动（多行倒计时把卡片向上撑，避免压到下方宠物或被屏幕下缘裁剪）；
+        // 首次布局不调整；之后 ClampCardPhysicalPosition 仍会把整个窗口夹回当前显示器工作区内。
+        if (_hasWindowPosition && _lastLaidOutWindowHeight > 0.5 && Math.Abs(_lastLaidOutWindowHeight - windowH) > 0.5)
+        {
+            var primaryScaleNow = GetPrimaryScale();
+            var monitorScaleY = GetWindowMonitorOrPrimary().ScaleY;
+            if (primaryScaleNow.Y > 0.01 && monitorScaleY > 0.01)
+                _windowTop += (_lastLaidOutWindowHeight - windowH) * monitorScaleY / primaryScaleNow.Y;
+        }
+        _lastLaidOutWindowHeight = windowH;
         CardMarginHost.Width = designW;
         CardMarginHost.Height = designH;
         Canvas.SetLeft(CardMarginHost, CardMargin);
@@ -1215,6 +1241,12 @@ public partial class TimetablePanelWindow : Window
                     secondary = _dutySummaryText;
                 line2 = secondary ?? _weekShortText;
             }
+            // v1.16：专注便签只加一个简短生日标记，不改变原有排版逻辑
+            if (_todayBirthdayCount > 0)
+            {
+                var birthdayMark = $"今天有{_todayBirthdayCount}人过生日";
+                line2 = string.IsNullOrEmpty(line2) ? birthdayMark : line2 + " · " + birthdayMark;
+            }
 
             var signature = line1 + "|" + line2;
             if (signature == _noteSignature && NoteLine1.Text == line1) return;
@@ -1258,9 +1290,69 @@ public partial class TimetablePanelWindow : Window
         _snapshot = GetLiveSnapshot();
         RefreshSeatReminder();
         RefreshDutyAndParity(force);
+        RefreshCelebrationData(DateOnly.FromDateTime(_previewTime ?? DateTime.Now));
         RefreshInfo(_snapshot, ResolveOverrunElapsed());
         RefreshTimetable(_snapshot, force);
         RefreshFoldedCard(force);
+    }
+
+    // =========================================================================
+    // v1.16：生日与班级纪念日（课表信息区“重要倒数日期下方”）
+    // =========================================================================
+
+    private void OnCelebrationDataChanged(object? sender, EventArgs e)
+    {
+        _celebrationDate = DateOnly.MinValue;
+        try
+        {
+            AppServices.RunOnUi(() =>
+            {
+                try
+                {
+                    if (!_initialized) return;
+                    RefreshAll(force: true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("刷新生日/纪念日显示失败：" + ex.Message);
+                }
+            });
+        }
+        catch { /* 窗口关闭过程中忽略 */ }
+    }
+
+    /// <summary>按日期缓存今日寿星人数（学生+老师）与最近纪念日文案；同一天不重复读取花名册。</summary>
+    private void RefreshCelebrationData(DateOnly today)
+    {
+        if (_celebrationDate == today) return;
+        _celebrationDate = today;
+        _todayBirthdayCount = 0;
+        _todayBirthdayTooltip = "";
+        _anniversaryLineText = "";
+        try
+        {
+            var community = AppServices.Current.Community;
+            var people = community.GetTodayBirthdayPeople(today);
+            _todayBirthdayCount = people.Count;
+            if (people.Count > 0)
+            {
+                var names = people.Select(p => p.IsTeacher ? (string.IsNullOrWhiteSpace(p.Role) || p.Role == "老师" ? p.Name + "老师" : $"{p.Name}（{p.Role}）") : p.Name);
+                _todayBirthdayTooltip = "今日寿星：" + string.Join("、", names);
+            }
+            var upcoming = community.GetUpcomingAnniversaries(today, 366);
+            if (upcoming.Count > 0)
+            {
+                var nearest = upcoming[0];
+                var icon = string.IsNullOrWhiteSpace(nearest.Icon) ? "" : nearest.Icon + " ";
+                _anniversaryLineText = nearest.DaysUntil == 0
+                    ? $"今天是{icon}{nearest.Name}纪念日"
+                    : $"距{icon}{nearest.Name}纪念日还有 {nearest.DaysUntil} 天";
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取生日/纪念日数据失败：" + ex.Message);
+        }
     }
 
     private void RefreshSeatReminder()
@@ -1574,15 +1666,28 @@ public partial class TimetablePanelWindow : Window
         else row3.Add(new HaloSegment("—", _fontLight, 10.5, PanelMuted));
         lines.Add(row3);
 
+        // v1.16：倒计时区改为多事件逐行显示；彩蛋只让“最近一场”那一行跳动（口径不变），其余事件行照常列在下面，卡片高度不跳变。
+        var shownCountdowns = Settings.ShowCountdownOnPet
+            ? CountdownDisplay.BuildTimetableLines(Settings.CountdownEvents, DateOnly.FromDateTime(_previewTime ?? DateTime.Now))
+            : (IReadOnlyList<CountdownLine>)Array.Empty<CountdownLine>();
         if (_eggHasDday)
         {
             // v1.15 U12：彩蛋 D-Day 与正常信息行共用颜色解析（设置里的颜色），不再写死 #FF6B6B。
             lines.Add(BuildCountdownDaysLine(_eggDdayName, ddayDays, _eggDdayColor));
+            var skippedEggLine = false;
+            foreach (var dd in shownCountdowns)
+            {
+                if (!skippedEggLine && dd.Name == _eggDdayName && dd.DaysLeft == _eggDdayBase)
+                {
+                    skippedEggLine = true; // 这一行正由上面的彩蛋行显示，不重复
+                    continue;
+                }
+                lines.Add(BuildCountdownLine(dd));
+            }
         }
-        else if (Settings.ShowCountdownOnPet)
+        else
         {
-            var d = PetUiFormatter.NextCountdown(Settings.CountdownEvents, DateOnly.FromDateTime(_previewTime ?? DateTime.Now));
-            if (d is { } dd) lines.Add(BuildCountdownLine(dd));
+            foreach (var dd in shownCountdowns) lines.Add(BuildCountdownLine(dd));
         }
         InfoBody.SetLines(lines);
     }
@@ -1663,14 +1768,34 @@ public partial class TimetablePanelWindow : Window
         else row3.Add(new HaloSegment("—", _fontLight, 10.5, PanelMuted));
         lines.Add(row3);
 
+        // v1.16：课表展开形态一次显示所有“启用 && 课表显示 && 未过期”的倒计时事件（每个事件一行、数量不限、不截断）。
+        // 顺序：重要日子多行（剩余天数升序）→ 生日行 → 纪念日行（其它）；全局“在宠物上常驻显示”关闭时全部不显示。
         var settings = Settings;
-        var countdown = settings.ShowCountdownOnPet
-            ? PetUiFormatter.NextCountdown(settings.CountdownEvents, DateOnly.FromDateTime(_previewTime ?? DateTime.Now))
-            : null;
-        if (countdown is { } dday)
+        var countdowns = CountdownDisplay.BuildTimetableLines(
+            settings.CountdownEvents,
+            DateOnly.FromDateTime(_previewTime ?? DateTime.Now),
+            settings.ShowCountdownOnPet);
+        foreach (var dday in countdowns)
         {
             lines.Add(BuildCountdownLine(dday));
         }
+        // v1.16：生日当天在重要倒数日期下方全天显示“今天有 N 人过生日”（学生+老师；没有则不显示）
+        if (_todayBirthdayCount > 0)
+        {
+            lines.Add(new List<HaloSegment>
+            {
+                new($"今天有{_todayBirthdayCount}人过生日", _fontBold, 12.5, PanelBrand, FontWeights.Bold)
+            });
+        }
+        // v1.16：最近的班级纪念日倒计时
+        if (_anniversaryLineText.Length > 0)
+        {
+            lines.Add(new List<HaloSegment>
+            {
+                new(_anniversaryLineText, _fontMedium, 11, PanelNormal)
+            });
+        }
+        InfoBody.ToolTip = _todayBirthdayCount > 0 ? _todayBirthdayTooltip : null;
 
         InfoBody.SetLines(lines);
     }
@@ -1819,11 +1944,20 @@ public partial class TimetablePanelWindow : Window
             var weekRight = _weekShortText.Length > 0 ? _weekShortText : "点击展开";
             var hasTempPeriods = HasTemporaryPeriodsToday(now);
             var signature = string.Join("|", label, main, secondary ?? "", topText, dutyLink, weekRight,
-                _dutySchedule is not null, hasTempPeriods);
+                _dutySchedule is not null, hasTempPeriods, _todayBirthdayCount);
             if (!force && signature == _foldedSignature) return;
             _foldedSignature = signature;
 
             FoldedTempBadge.Visibility = hasTempPeriods ? Visibility.Visible : Visibility.Collapsed;
+            if (_todayBirthdayCount > 0)
+            {
+                FoldedBirthdayBadge.Text = $"🎂 今天有{_todayBirthdayCount}人过生日";
+                FoldedBirthdayBadge.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                FoldedBirthdayBadge.Visibility = Visibility.Collapsed;
+            }
             FoldedTopTask.Text = topText;
             FoldedTopTask.Visibility = topText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             FoldedLabel.Text = label;
