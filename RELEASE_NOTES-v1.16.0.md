@@ -69,7 +69,7 @@
 - **L1 接口化**：`IDutyService` 补充 `ShouldAutoShowChecklist` / `TryBeginChecklistAutoShow`，`AppServices` 经接口调用而不强转具体实现。
 
 ## 测试
-- 全量 **732 项回归测试全部通过**（发布前最终集成复跑：总数 732、通过 732、失败 0、跳过 0）；v1.16.0 新增回归 **164 项**：Backup 4、BigScreen 21、BlueWhite 7、Celebration 14、Chat 22、ClassSite 15、Countdown 16、Decree 16、Duty 22、Pick 10、TeacherImport 6、UiBug 11；原有回归全部通过。
+- 全量 **735 项回归测试全部通过**（发布前最终集成复跑：总数 735、通过 735、失败 0、跳过 0）；v1.16.0 新增回归 **167 项**：Backup 4、BigScreen 21、BlueWhite 7、Celebration 14、Chat 22、ClassSite 18、Countdown 16、Decree 16、Duty 22、Pick 10、TeacherImport 6、UiBug 11；原有回归全部通过。
 - 中继本地端到端脚本 **21/21 通过**、`node --check relay/server.js` 通过；Windows PowerShell 5.1 Parser/BOM 检查 **8/8 通过**。
 - 清理后 Debug 全量构建 **0 error、24 条既有警告**；班级小站 H2 版 Playwright E2E 43/43 通过（开发期证据：未登录/错令牌/正确登录/本地令牌恢复/离线零请求/手机视口）。安装包与磁盘体积以实际构建为准，测试与构建结果见发布前集成记录。
 

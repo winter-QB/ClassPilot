@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using ClassPilot.Core.Abstractions;
+using ClassPilot.Core.Boot;
 using ClassPilot.Core.ClassSite;
 using ClassPilot.Core.Community;
 using ClassPilot.Core.Duty;
@@ -881,6 +882,191 @@ public static class RegressionV116ClassSiteTests
         limiter.Reset();
         Assert.True(limiter.TryAcquire("session-A", t0, out _), "Reset 后限额清零");
     }
+
+    // =========================================================================
+    // 16) v1.16.0 实机冒烟修复：设置→班级小站 构建控件树时，同一控件不能被加到两个父容器
+    //     （曾因 copyButton 同时进入 ButtonRow 与 urlRow，点开「班级小站」必抛
+    //      “指定的元素已经是另一个元素的逻辑子元素。请先将其断开连接”。）
+    // =========================================================================
+    [ClassPilotTest]
+    public static void 班级小站_设置分区源码不允许同一控件被加到两个父容器()
+    {
+        var path = FindSourceFile("Views", "SettingsWindow.ClassSite.cs");
+        Assert.NotNull(path, "找不到 SettingsWindow.ClassSite.cs");
+        var source = File.ReadAllText(path!);
+
+        // 复制地址按钮只属于 urlRow（紧挨在线地址输入框），不得再作为 ButtonRow 的实参
+        AssertContains("urlRow.Children.Add(copyButton);", source);
+        Assert.False(IsInsideInvocationArgs(source, "copyButton", "ButtonRow("), "copyButton 不能再作为 ButtonRow 的实参（否则同时有两个父容器）");
+        AssertContains("复制地址", source);
+        AssertContains("在浏览器打开在线版", source);
+
+        // 通用静态检查：所有“控件类局部变量”最多只能出现一次父容器挂载
+        var declared = new List<string>();
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(source,
+                     @"var\s+(\w+)\s*=\s*(?:ActionButton\s*\(|ButtonRow\s*\(|new\s+(?:Button|TextBlock|StackPanel|Grid|Border|CheckBox|DatePicker|TextBox|WrapPanel|DockPanel)\b)"))
+            declared.Add(m.Groups[1].Value);
+        Assert.True(declared.Count >= 20, "应识别出至少 20 个局部控件变量（静态检查未失效），实际 " + declared.Count);
+
+        var duplicates = new List<string>();
+        foreach (var name in declared.Distinct(StringComparer.Ordinal))
+        {
+            var attaches = 0;
+            // 1) xxx.Children.Add(name) / xxx.Children.Add((UIElement)name)
+            attaches += System.Text.RegularExpressions.Regex.Matches(source,
+                @"\.Children\.Add\(\s*(?:\([^)]*\)\s*)?" + System.Text.RegularExpressions.Regex.Escape(name) + @"\s*\)").Count;
+            // 2) new StackPanel { ..., Children = { (UIElement)name } }
+            foreach (System.Text.RegularExpressions.Match init in System.Text.RegularExpressions.Regex.Matches(source, @"Children\s*=\s*\{[^{}]*\}"))
+                if (System.Text.RegularExpressions.Regex.IsMatch(init.Value, @"\b" + System.Text.RegularExpressions.Regex.Escape(name) + @"\b")) attaches++;
+            // 3) 作为 ButtonRow(...) 的实参（ButtonRow 会把实参加到自己的 StackPanel）
+            if (IsInsideInvocationArgs(source, name, "ButtonRow(")) attaches++;
+            if (attaches > 1) duplicates.Add($"{name}×{attaches}");
+        }
+        Assert.True(duplicates.Count == 0, "以下控件被挂到多个父容器（会抛“指定的元素已经是另一个元素的逻辑子元素”）：" + string.Join("、", duplicates));
+    }
+
+    /// <summary>name 是否出现在某次 callPrefix（如 "ButtonRow("）的括号实参里；跳过字符串与注释。</summary>
+    private static bool IsInsideInvocationArgs(string source, string name, string callPrefix)
+    {
+        var token = source.IndexOf(callPrefix, StringComparison.Ordinal);
+        while (token >= 0)
+        {
+            var open = token + callPrefix.Length - 1; // '(' 的位置
+            var end = FindMatchingParen(source, open);
+            if (end > open)
+            {
+                var args = source.Substring(open + 1, end - open - 1);
+                if (System.Text.RegularExpressions.Regex.IsMatch(args, @"\b" + System.Text.RegularExpressions.Regex.Escape(name) + @"\b")) return true;
+            }
+            token = source.IndexOf(callPrefix, token + callPrefix.Length, StringComparison.Ordinal);
+        }
+        return false;
+    }
+
+    private static int FindMatchingParen(string source, int openIndex)
+    {
+        var depth = 0;
+        for (var i = openIndex; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '"')
+            {
+                i++;
+                while (i < source.Length)
+                {
+                    if (source[i] == '\\') { i += 2; continue; }
+                    if (source[i] == '"') break;
+                    i++;
+                }
+                continue;
+            }
+            if (c == '\'')
+            {
+                i++;
+                while (i < source.Length)
+                {
+                    if (source[i] == '\\') { i += 2; continue; }
+                    if (source[i] == '\'') break;
+                    i++;
+                }
+                continue;
+            }
+            if (c == '/' && i + 1 < source.Length && source[i + 1] == '/')
+            {
+                while (i < source.Length && source[i] != '\n') i++;
+                continue;
+            }
+            if (c == '(') depth++;
+            else if (c == ')') { depth--; if (depth == 0) return i; }
+        }
+        return -1;
+    }
+
+    // =========================================================================
+    // 17) v1.16.0 实机冒烟修复：在独立 STA 子进程里真实构造班级小站设置分区（0 异常）
+    //     —— 父进程派生 `ClassPilot.Tests.exe <子进程测试名>`，子进程带隔离数据目录
+    //     （CLASSPILOT_INSTANCE_SUFFIX=uiconstruct-xxxx → %APPDATA%\ClassPilot-qa-uiconstruct-xxxx，跑完删除），
+    //     创建 WPF Application + 加载 Theme.xaml → AppServices.Create() → new SettingsWindow()
+    //     → 反射调用 BuildClassSiteSection() 与 SelectSection("classsite")，验证 ContentHost 已挂入分区。
+    // =========================================================================
+    [ClassPilotTest]
+    public static void 班级小站_设置分区真实构造_子进程()
+    {
+        // 普通全量运行时（父进程）直接返回；只有父测试派生的隔离子进程才会真正构造 WPF 控件树。
+        if (Environment.GetEnvironmentVariable("CLASSPILOT_UICONSTRUCT_CHILD") != "1") return;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var app = new System.Windows.Application();
+                app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/ClassPilot;component/Resources/Theme.xaml", UriKind.Absolute)
+                });
+                AppServices.Create();
+                var window = new ClassPilot.Views.SettingsWindow();
+                var build = typeof(ClassPilot.Views.SettingsWindow).GetMethod("BuildClassSiteSection", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var section = build.Invoke(window, null) as System.Windows.FrameworkElement;
+                if (section is null) throw new Exception("BuildClassSiteSection 返回空");
+                // 走真实导航路径：SelectSection("classsite") → ShowSection → BuildSection → ContentHost.Children.Add
+                var select = typeof(ClassPilot.Views.SettingsWindow).GetMethod("SelectSection", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                select.Invoke(window, new object?[] { "classsite" });
+                var host = window.FindName("ContentHost") as System.Windows.Controls.Panel;
+                if (host is null || host.Children.Count == 0) throw new Exception("ContentHost 未包含班级小站分区（SelectSection 失败）");
+                // 再次构建（幂等、不受上一次构建残留影响）
+                var again = build.Invoke(window, null) as System.Windows.FrameworkElement;
+                if (again is null) throw new Exception("第二次 BuildClassSiteSection 返回空");
+                window.Close();
+                Console.WriteLine("[uiconstruct] classsite section built OK; ContentHost.Children=" + host.Children.Count);
+            }
+            catch (TargetInvocationException tie) { failure = tie.InnerException ?? tie; }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(TimeSpan.FromSeconds(90))) throw new Exception("STA 构造线程超时");
+        if (failure is not null) throw new Exception("班级小站设置分区真实构造失败：" + failure);
+    }
+
+    [ClassPilotTest]
+    public static void 班级小站_设置分区真实构造_父进程验证()
+    {
+        var exe = Environment.ProcessPath;
+        Assert.True(!string.IsNullOrEmpty(exe), "无法定位测试进程路径");
+        var suffix = "uiconstruct" + Guid.NewGuid().ToString("N")[..8];
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = exe!, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+        };
+        if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
+            psi.ArgumentList.Add(typeof(RegressionV116ClassSiteTests).Assembly.Location);
+        psi.ArgumentList.Add("RegressionV116ClassSiteTests.班级小站_设置分区真实构造_子进程");
+        psi.Environment["CLASSPILOT_UICONSTRUCT_CHILD"] = "1";
+        psi.Environment["CLASSPILOT_INSTANCE_SUFFIX"] = suffix;
+        var qaDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ClassPilot-qa-" + suffix);
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(150000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                throw new Exception("设置分区真实构造子进程超时（150s）");
+            }
+            var output = stdout.GetAwaiter().GetResult() + "\n" + stderr.GetAwaiter().GetResult();
+            Assert.True(proc.ExitCode == 0 && output.Contains("[uiconstruct] classsite section built OK", StringComparison.Ordinal) && !output.Contains("FAIL", StringComparison.Ordinal),
+                "设置分区真实构造子进程失败（exit=" + proc.ExitCode + "）：\n" + Tail(output, 1800));
+        }
+        finally
+        {
+            try { if (Directory.Exists(qaDir)) Directory.Delete(qaDir, recursive: true); } catch { /* 子进程退出后清理隔离数据目录 */ }
+        }
+    }
+
+    private static string Tail(string text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text : text[^max..];
 
     // =========================================================================
     // 测试夹具

@@ -127,17 +127,18 @@ public partial class SettingsWindow
         var copyButton = ActionButton("复制地址", () =>
         {
             var current = site.GetSiteUrl();
-            if (current.Length == 0) { Info("在线服务尚未开启。请先点“打开手机遥控设置”，开启并启动服务后再复制。"); return; }
+            if (current.Length == 0) { Info("在线地址当前不可用：请先开启「手机遥控」服务，并打开上方「开启在线班级小站」开关，再复制地址。"); return; }
             try { Clipboard.SetText(current); Info("已复制在线地址：\n" + current); }
             catch (Exception ex) { throw new InvalidOperationException("复制失败：" + ex.Message, ex); }
         });
         copyButton.Margin = new Thickness(10, 0, 8, 0);
+        // 注意：copyButton 只属于 urlRow（紧挨在线地址输入框），不要把它再作为 ButtonRow 的实参——同一个 Button 被加到两个父容器时，
+        // 打开「班级小站」分区会抛 “指定的元素已经是另一个元素的逻辑子元素”（v1.16.0 实机冒烟缺陷，2026-12-28 修复）。
         var onlineButtons = ButtonRow(
-            copyButton,
             ActionButton("在浏览器打开在线版", () =>
             {
                 var current = site.GetSiteUrl();
-                if (current.Length == 0) { Info("在线服务尚未开启。请先点“打开手机遥控设置”，开启并启动服务。"); return; }
+                if (current.Length == 0) { Info("在线地址当前不可用：请先开启「手机遥控」服务，并打开上方「开启在线班级小站」开关。"); return; }
                 Process.Start(new ProcessStartInfo { FileName = current, UseShellExecute = true });
             }),
             ActionButton("打开手机遥控设置", () => app.ShowRemoteControlWindow()));

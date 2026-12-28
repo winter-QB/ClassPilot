@@ -87,7 +87,7 @@
 - **聊天 AI 来源选择**：`Core/Ai/AiChatProvider.cs`（`AiChatProviderLogic`/`AiChatApiBuilder`/`AiApiChatResult`：本地/API 决策、OpenAI 兼容请求体、响应解析）、`AppSettings.Ai.ChatProviderPreference`（`local`/`api`，默认 `local`）、`AiCommandService.ChatAsync`（API 通路：超时/重试/取消/脱敏；`ShouldUseApiForCommands` 支持任意非 local provider）、`Views/ChatWindow`（显式分段、空状态两按钮、隐私提示）、`AiProviderWindow`（任意 OpenAI 兼容厂商：自定义名称/Base URL/模型/Key、DPAPI Key、测试连接）。
 - **修复相关**：`Core/Infrastructure/NativeMethods.cs`（`GetDpiForMonitor` 补 `EntryPoint`、`GetDpiForWindow`、`SanitizeMarginDip`/`ComputePetWindowDipPosition`）与 `PetWindow`（工作区夹取 + 物理可见兜底）；`Core/Countdown/CountdownDisplay.cs` 与 `CountdownEventItem.ShowOnTimetable`（默认 true）；`SeatChart`/`SeatChartExporter` 整表 180° 镜像（`MapDisplayRow`/`MapDisplayCol`）；`Resources/Theme.xaml` `Button.Blue` + `ClassPilot.Remote/App.xaml` `BlueButton`。
 - **数据与备份**：`AppPaths` 新增 `PickCycleFile`、`ScheduledDecreesFile`；`BackupService.DataFiles` 共 14 类 / 15 个文件（新增 `pick-cycle.json`、`community.json`、`celebrations.json`、`board-settings.json`、`scheduled-decrees.json`）；值日照片 `duty-photos` **不进一键备份**，`FullBackupService` 整目录打包包含 `duty-photos`，恢复脚本 `$jsonDataFiles` 同步补齐 5 项。`relay/server.js` 本版未改。
-- **测试**：`RegressionV116*` 共 12 个文件、164 项（Backup 4、BigScreen 21、BlueWhite 7、Celebration 14、Chat 22、ClassSite 15、Countdown 16、Decree 16、Duty 22、Pick 10、TeacherImport 6、UiBug 11）；全量 732/732。
+- **测试**：`RegressionV116*` 共 12 个文件、167 项（Backup 4、BigScreen 21、BlueWhite 7、Celebration 14、Chat 22、ClassSite 18、Countdown 16、Decree 16、Duty 22、Pick 10、TeacherImport 6、UiBug 11）；全量 735/735。
 
 ---
 
