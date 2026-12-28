@@ -1,12 +1,12 @@
-﻿# 《ClassPilot》架构说明（当前摘要 + 历史契约）
+# 《ClassPilot》架构说明（当前摘要 + 历史契约）
 
 > 产品名：**ClassPilot**（Windows 10/11 x64 班级管理桌面应用）。
 > 本文档分两部分：
-> - **第 0 节「当前架构摘要（v1.14.1）」**：当前真实实现；改代码、查接口、写文档以此为准。
+> - **第 0 节「当前架构摘要（v1.14.1 基线 + v1.16.0 补充）」**：当前真实实现；改代码、查接口、写文档以此为准（v1.16.0 新增模块见 0.7 节）。
 > - **「历史契约存档（第 1–15 节）」**：2026-10 ~ 2026-11 多个子智能体并行开发时留下的任务契约，只用于理解设计演进。其中多处已被后续版本取代（已在对应条目标注「历史 / 已更新」），**不再作为当前实现依据**。
 > 构建与运行命令以 README「九、开发与构建」为准。
 
-## 0. 当前架构摘要（v1.14.1）
+## 0. 当前架构摘要（v1.14.1 基线 + v1.16.0 补充）
 
 ### 0.1 进程、权限与单实例
 
@@ -75,6 +75,19 @@
 - 桌面发布：`build\make-desktop-release.ps1` —— 版本读取失败即报错（不回退），校验 dist 安装程序/便携版的 ProductVersion 与 csproj 一致；已存在输出目录仅在确认是本项目 Release 输出时自动清空，否则需 `-Force`；非默认父目录的 `-OutDir` 交互式二次确认、非交互需 `-Force`。
 - 截图/QA：`tools\qa.ps1`、`tools\capture-window.ps1`（默认 PrintWindow 离屏抓取；`-ScreenCapture` 回退屏幕截图，finally 恢复前台窗口与原置顶状态）、`capture-window2.ps1`、`capture-pet.ps1`（只管理自己启动的背景窗 PID）、`capture-focus-note.ps1`（屏幕取 `PrimaryScreen.WorkingArea`，进程路径由仓库根推导，finally 清理）。`build\crop_*_screenshots.py` 是历史 `logs\` 截图再生成工具，不是当前界面生成器。
 - 文档：README（用户向）、RELEASE_NOTES-vX.Y.Z.md（发布说明）、`src/ClassPilot.Installer/README.md`（安装器细节）、`docs/`（设计文档；`docs/archive/original-dev/` 为历史调研产物，非构建输入）。
+
+### 0.7 v1.16.0 架构要点
+
+- **班级社区与生日**：`Core/Community`——`CommunityService`（`community.json`：老师名单与班级纪念日，`MergeTeachers` 批量合并）、`BirthdayParser`（多种日期写法 + Excel 序列号 → `MM-dd` 或 `yyyy-MM-dd`）、`LunchTime`（午间时段，默认 12:05–12:50，取自 `AppSettings.LunchStartTime/LunchEndTime`，课堂时段设置可改）、`SemesterAwardService`（学期徽章口径与可打印 HTML 奖状）；`RosterService`/`RosterImportAnalyzer` 保留学生生日并识别生日列。`Core/Celebrations`——`BirthdayCelebrationEngine`（当天计划、随机点、一天一次、过点立即、过午不补，计划持久化 `celebrations.json`）、`BirthdayCelebrationService`、`Views/BirthdayCelebrationWindow`（全屏庆祝，不做宠物送祝福）。
+- **班级小站**：`Core/ClassSite`——`ClassSiteService`（`BuildHtml/Regenerate/OpenSite/GetSiteUrl`，防抖重建）、`ClassSiteDataBuilder`/`ClassSiteHtmlBuilder`/`ClassSiteAssets.{Css,Js}.cs`（自包含单文件离线 HTML）、`ClassSiteSettingsStore`（`class-site-settings.json`：输出目录、`OnlineSiteEnabled`/`SiteDecreeEnabled` 默认 false）、`HomeworkStore`（`class-site-homework.json`）、`ClassSiteDecree`（`GET /site` 与 `POST /api/site/decree` 门禁/鉴权/限流/待审核）。`RemoteControlService` 承载 `/site` 路由；`RemoteMessageStore` 的 `PendingReview`/`Ignored`/`Source`/`Recipients`/`SenderName` 支撑待审核与发件人显示，`ApprovePendingReview`/`IgnorePendingReview` 由 `AppServices` 驱动全屏队列。
+- **教室大屏**：`Core/BigScreen`——`BigScreenSettings`/`BigScreenSettingsStore`（`board-settings.json`：自动进入总开关、午间自动、最多 24 个自定义时段，午间时段不在此配置）、`BigScreenSchedule`（区间解析、重叠、选择活动窗口）、`BigScreenBackdrop`（主屏截图缩放 + 高斯模糊，失败回退）、`BigScreenData`、`BigScreenService`（5 秒调度、手动退出本轮抑制、窗口生命周期）；`Views/BigScreenWindow`；入口 `AppServices.ShowBigScreen/...`、菜单/托盘、`SettingsWindow.BigScreen.cs`、`App.xaml.cs --cmd bigscreen`。
+- **抽签轮转池**：`Core/Picker/PickCycle.cs`（`PickCycleState`/`PickCycleInfo`，`pick-cycle.json`）、`PickService`（`PickFromCycle/GetCycleInfo/LoadCycle/MatchesRoster`，`AppSettings.PickRotationPoolEnabled` 默认 true）；轮转池按当前激活花名册匹配，不满足则回退原 `PickLegacy`。
+- **值日 2.0**：`Core/Duty/DutyService`（临时换组 `SetWeekOverride` 与永久轮换 `SetPermanentRotation/ClearPermanentRotation`、每日期清单 `GetChecklist/SetChecklistItem/...`、缺/替/还值 `DutySubstitutionRecord`、`GetSemesterDutyStats`）；`Core/Duty/DutyPhotoStore`（`duty-photos` 保存、格式/大小/容量 507 校验）与 `DutyPhotoRateLimiter`（每会话 10 张/分钟、每 IP 30 张/分钟，429 + `Retry-After`）；`Views/DutyChecklistWindow`；`RemoteControlService` `POST /api/duty/photo`（`TooLarge`/429/507/`storage_full`）；`IDutyService` 增加 `ShouldAutoShowChecklist`/`TryBeginChecklistAutoShow`（L1 接口化）。
+- **定时传旨与模板**：`Core/Remote/ScheduledDecreeModels.cs`（`ScheduledDecree`/`DecreeTemplate`/`NextOccurrence`/`LatestOccurrenceAtOrBefore`）、`ScheduledDecreeService`（`scheduled-decrees.json`、25 秒检查、`DueGrace=2min` 错过不补发、已尝试槽位去重、`SendHandler` 默认走 `RemoteControlService.SendOutgoingMessage(senderName)`）、`Views/ScheduledDecreeWindow`；`{班名}`/`{日期}`/`{时间}`/`{发件人}` 在发送时替换。
+- **聊天 AI 来源选择**：`Core/Ai/AiChatProvider.cs`（`AiChatProviderLogic`/`AiChatApiBuilder`/`AiApiChatResult`：本地/API 决策、OpenAI 兼容请求体、响应解析）、`AppSettings.Ai.ChatProviderPreference`（`local`/`api`，默认 `local`）、`AiCommandService.ChatAsync`（API 通路：超时/重试/取消/脱敏；`ShouldUseApiForCommands` 支持任意非 local provider）、`Views/ChatWindow`（显式分段、空状态两按钮、隐私提示）、`AiProviderWindow`（任意 OpenAI 兼容厂商：自定义名称/Base URL/模型/Key、DPAPI Key、测试连接）。
+- **修复相关**：`Core/Infrastructure/NativeMethods.cs`（`GetDpiForMonitor` 补 `EntryPoint`、`GetDpiForWindow`、`SanitizeMarginDip`/`ComputePetWindowDipPosition`）与 `PetWindow`（工作区夹取 + 物理可见兜底）；`Core/Countdown/CountdownDisplay.cs` 与 `CountdownEventItem.ShowOnTimetable`（默认 true）；`SeatChart`/`SeatChartExporter` 整表 180° 镜像（`MapDisplayRow`/`MapDisplayCol`）；`Resources/Theme.xaml` `Button.Blue` + `ClassPilot.Remote/App.xaml` `BlueButton`。
+- **数据与备份**：`AppPaths` 新增 `PickCycleFile`、`ScheduledDecreesFile`；`BackupService.DataFiles` 共 14 类 / 15 个文件（新增 `pick-cycle.json`、`community.json`、`celebrations.json`、`board-settings.json`、`scheduled-decrees.json`）；值日照片 `duty-photos` **不进一键备份**，`FullBackupService` 整目录打包包含 `duty-photos`，恢复脚本 `$jsonDataFiles` 同步补齐 5 项。`relay/server.js` 本版未改。
+- **测试**：`RegressionV116*` 共 12 个文件、164 项（Backup 4、BigScreen 21、BlueWhite 7、Celebration 14、Chat 22、ClassSite 15、Countdown 16、Decree 16、Duty 22、Pick 10、TeacherImport 6、UiBug 11）；全量 732/732。
 
 ---
 
